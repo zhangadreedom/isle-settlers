@@ -3,7 +3,7 @@ import { toggleMute } from './audio/sound';
 import { isColorblindMode, onColorblindChange, toggleColorblindMode } from './board/a11y';
 import type { BoardRenderer, Insets, PickKind } from './board/BoardRenderer';
 import { DailyChallengeModal, SetupAdvisorOverlay } from './components/DailyChallenge';
-import { BackdropToggle, DiceView, Flights, GameLog, HandBar, MotionToggle, PlayerList, SoundToggle, ThemeToggle, TileTooltip } from './components/Hud';
+import { DiceView, Flights, GameLog, HandBar, PlayerList, SoundToggle, TileTooltip } from './components/Hud';
 import { Lobby, randomSeed, type CreateRoom } from './components/Lobby';
 import { MapWorkshopModal } from './components/MapWorkshop';
 import {
@@ -22,9 +22,10 @@ import {
   YearOfPlentyModal,
 } from './components/Modals';
 import { QuickChatTrigger, SeatSpeechBubbles } from './components/QuickChatBar';
+import { ReplayModal } from './components/ReplayHistory';
 import { JoinPrompt, RoomLobby } from './components/Room';
 import { RulesModal } from './components/RulesDrawer';
-import { LangToggle, ShortcutsModal } from './components/ShortcutsModal';
+import { ShortcutsModal } from './components/ShortcutsModal';
 import { TUTORIAL_PRESET, TutorialCoach } from './components/Tutorial';
 import { EngineError, loadEngine, Match, previewCustomMap, Replay, topology } from './engine';
 import { boardData, createGame, type Game } from './game/controller';
@@ -97,6 +98,7 @@ export default function App() {
   const [rulesOpen, setRulesOpen] = createSignal(false);
   const [workshopOpen, setWorkshopOpen] = createSignal(false);
   const [dailyOpen, setDailyOpen] = createSignal(false);
+  const [replaysOpen, setReplaysOpen] = createSignal(false);
   const [shortcutsOpen, setShortcutsOpen] = createSignal(false);
   const [tutorialActive, setTutorialActive] = createSignal(false);
   const [colorblind, setColorblind] = createSignal(isColorblindMode());
@@ -169,6 +171,8 @@ export default function App() {
     lastLocal = o;
     activeDailyKey = dailyDateKey;
     setTutorialActive(isTutorial);
+    // Collapse the side log during the interactive tutorial or on mobile screens so the 3D board stays front and center.
+    setLogOpen(!isTutorial && window.innerWidth > 720);
     game()?.dispose();
     setGame(null);
     setTradeOpen(false);
@@ -322,18 +326,31 @@ export default function App() {
     m.free();
   });
 
-  // Keep the island clear of the HUD while a game is on.
+  // Keep the island clear of the HUD while a game is on, and frame it in the right stage on desktop lobby.
   createEffect(() => {
     const r = renderer();
     if (!r) return;
-    if (!game()) {
-      r.setInsets({ top: 0, right: 0, bottom: 0, left: 0 });
-      return;
-    }
+    const inGame = Boolean(game());
+    // Track menu mode transitions so ResizeObserver re-binds when switching between Lobby / JoinPrompt / RoomLobby.
+    conn();
+    joinRoom();
+
     let frame = 0;
     const fit = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
+        if (!inGame) {
+          if (window.innerWidth > 920) {
+            const lobbyEl = document.querySelector<HTMLElement>('[data-lobby-panel]');
+            const rect = lobbyEl?.getBoundingClientRect();
+            const left = rect && rect.width > 0 ? Math.round(rect.right + 20) : 0;
+            r.setInsets({ top: 52, right: 20, bottom: 24, left });
+          } else {
+            r.setInsets({ top: 0, right: 0, bottom: 0, left: 0 });
+          }
+          return;
+        }
+
         const insets = measureInsets();
         r.setInsets(insets);
         let safeTop = 54;
@@ -351,15 +368,23 @@ export default function App() {
         document.documentElement.style.setProperty('--hud-bottom-safe', `${safeBottom}px`);
       });
     };
+    let prevWide = window.innerWidth > 720;
+    const onResize = () => {
+      const nowWide = window.innerWidth > 720;
+      if (prevWide && !nowWide) setLogOpen(false);
+      prevWide = nowWide;
+      fit();
+    };
     const observer = new ResizeObserver(fit);
     requestAnimationFrame(() => {
-      document.querySelectorAll('[data-inset], .topbar, .players-panel').forEach((el) => observer.observe(el));
+      const selector = inGame ? '[data-inset], .topbar, .players-panel' : '[data-lobby-panel]';
+      document.querySelectorAll(selector).forEach((el) => observer.observe(el));
       fit();
     });
-    window.addEventListener('resize', fit);
+    window.addEventListener('resize', onResize);
     onCleanup(() => {
       observer.disconnect();
-      window.removeEventListener('resize', fit);
+      window.removeEventListener('resize', onResize);
       cancelAnimationFrame(frame);
       document.documentElement.style.removeProperty('--hud-top-safe');
       document.documentElement.style.removeProperty('--hud-bottom-safe');
@@ -418,6 +443,13 @@ export default function App() {
         return;
       }
     }
+    if (e.key === 'Escape') {
+      setRulesOpen(false);
+      setShortcutsOpen(false);
+      setReplaysOpen(false);
+      setDailyOpen(false);
+      setWorkshopOpen(false);
+    }
     const g = game();
     if (!g) return;
     if (e.key === 'Escape') {
@@ -427,8 +459,6 @@ export default function App() {
       setFishOpen(false);
       setCoinOpen(false);
       setExplorersOpen(false);
-      setRulesOpen(false);
-      setShortcutsOpen(false);
       setDevModal(null);
     } else if (e.key === ' ' && g.replay) {
       // A focused button handles Space itself.
@@ -503,6 +533,7 @@ export default function App() {
               customMap={customMap()}
               onCustomMap={setCustomMap}
               onOpenReplay={(json) => openReplay(json)}
+              onOpenReplayModal={() => setReplaysOpen(true)}
               onOpenRules={() => setRulesOpen(true)}
               onOpenWorkshop={() => setWorkshopOpen(true)}
               onOpenDaily={() => setDailyOpen(true)}
@@ -553,6 +584,7 @@ export default function App() {
           onLeave={() => leave()}
           onOpenRules={() => setRulesOpen(true)}
           onOpenWorkshop={() => setWorkshopOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
         />
       )}
     </Show>
@@ -605,14 +637,15 @@ export default function App() {
                   <span class="unread-badge">{g().unreadChat()}</span>
                 </Show>
               </button>
-              <button class="ghost" onClick={() => setShortcutsOpen(true)} title="快捷键与色盲无障碍设置 (?)">
-                ?
-              </button>
-              <LangToggle class="ghost" />
-              <BackdropToggle renderer={renderer()} class="ghost" />
-              <ThemeToggle renderer={renderer()} class="ghost" />
-              <MotionToggle renderer={renderer()} class="ghost" />
               <SoundToggle class="ghost" />
+              <button
+                class="ghost"
+                onClick={() => setShortcutsOpen(true)}
+                title={t('画面光影、语言、无障碍与快捷键 (?)', 'Settings & Shortcuts (?)')}
+                aria-label={t('设置与快捷键', 'Settings & Shortcuts')}
+              >
+                ⚙ {t('设置', 'Settings')}
+              </button>
             </header>
             <DiceView game={g()} />
             <PlayerList game={g()} />
@@ -736,6 +769,7 @@ export default function App() {
 
       <Show when={shortcutsOpen()}>
         <ShortcutsModal
+          renderer={renderer()}
           colorblind={colorblind()}
           onToggleColorblind={() => {
             const next = toggleColorblindMode();
@@ -743,6 +777,14 @@ export default function App() {
             renderer()?.setColorblind(next);
           }}
           onClose={() => setShortcutsOpen(false)}
+        />
+      </Show>
+
+      <Show when={replaysOpen()}>
+        <ReplayModal
+          ready={!!renderer()}
+          onOpen={(json) => openReplay(json)}
+          onClose={() => setReplaysOpen(false)}
         />
       </Show>
 

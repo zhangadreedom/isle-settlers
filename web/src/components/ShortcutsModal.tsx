@@ -1,5 +1,20 @@
-import { createSignal, For, type JSX } from 'solid-js';
+import { createSignal, For, onCleanup, type JSX } from 'solid-js';
+import { isMuted, onMuteChange, toggleMute } from '../audio/sound';
+import type { BoardRenderer } from '../board/BoardRenderer';
+import { isAdvisorEnabled, onAdvisorChange, toggleAdvisor } from '../game/advisor';
 import { locale, setLocale, t, toggleLocale } from '../i18n';
+import {
+  applyBoardBackdrop,
+  applyBoardTheme,
+  applyEcoMotion,
+  BACKDROP_CYCLE,
+  BACKDROP_LABEL,
+  boardBackdrop,
+  boardTheme,
+  ecoMotion,
+  THEME_LABEL,
+  THEME_ORDER,
+} from './Hud';
 import { Modal } from './bits';
 
 export const COLORBLIND_STORAGE_KEY = 'isle.colorblind';
@@ -45,6 +60,7 @@ export function LangToggle(props: { class?: string }) {
 }
 
 export interface ShortcutsModalProps {
+  renderer?: BoardRenderer;
   colorblind?: boolean;
   onToggleColorblind?: () => void;
   onClose: () => void;
@@ -91,8 +107,8 @@ const SHORTCUT_ITEMS: readonly ShortcutItem[] = [
   },
   {
     keys: ['?'],
-    zh: '打开快捷键与无障碍面板',
-    en: 'Open Shortcuts & Accessibility',
+    zh: '打开设置与快捷键面板',
+    en: 'Open Settings & Shortcuts',
   },
   {
     keys: ['M'],
@@ -145,8 +161,19 @@ const SETTING_ROW_STYLE: JSX.CSSProperties = {
   gap: '8px 12px',
 };
 
+const DIVIDER_ROW_STYLE: JSX.CSSProperties = {
+  ...SETTING_ROW_STYLE,
+  'padding-top': '6px',
+  'border-top': '1px solid var(--divider-line)',
+};
+
 export function ShortcutsModal(props: ShortcutsModalProps) {
   const [fallbackColorblind, setFallbackColorblind] = createSignal(readColorblindPref());
+  const [muted, setMuted] = createSignal(isMuted());
+  const [advisor, setAdvisor] = createSignal(isAdvisorEnabled());
+
+  onCleanup(onMuteChange(setMuted));
+  onCleanup(onAdvisorChange(setAdvisor));
 
   const isColorblind = () =>
     props.colorblind !== undefined ? props.colorblind : fallbackColorblind();
@@ -163,15 +190,140 @@ export function ShortcutsModal(props: ShortcutsModalProps) {
 
   return (
     <Modal
-      title={t('快捷键与无障碍设置', 'Shortcuts & Accessibility')}
+      title={t('设置与快捷键', 'Settings & Shortcuts')}
       onClose={props.onClose}
       wide
     >
-      <section data-testid="a11y-settings-section">
-        <h4>{t('无障碍与语言', 'Accessibility & Language')}</h4>
-        <div class="rules-box" style={{ gap: '10px', padding: '10px 12px' }}>
+      <section data-testid="visual-audio-settings-section">
+        <h4>{t('画面与音效', 'Visuals & Audio')}</h4>
+        <div class="rules-box" style={{ gap: '6px', padding: '8px 11px' }}>
           <div style={SETTING_ROW_STYLE}>
-            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
+            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '1px' }}>
+              <span style={{ 'font-weight': '600' }}>{t('3D 光影氛围', 'Lighting Mood')}</span>
+              <span class="muted small">
+                {t('切换晴日海岛、黄昏暖阳或星夜桌灯', 'Switch between Day, Sunset, and Night lighting')}
+              </span>
+            </div>
+            <div class="seg small" role="group" aria-label={t('3D 光影氛围', 'Lighting Mood')}>
+              <For each={THEME_ORDER}>
+                {(th) => (
+                  <button
+                    type="button"
+                    aria-pressed={boardTheme() === th}
+                    classList={{ on: boardTheme() === th }}
+                    onClick={() => applyBoardTheme(th, props.renderer)}
+                  >
+                    {t(THEME_LABEL[th].zh, THEME_LABEL[th].en)}
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+
+          <div style={DIVIDER_ROW_STYLE}>
+            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '1px' }}>
+              <span style={{ 'font-weight': '600' }}>{t('桌面背景', 'Tabletop Backdrop')}</span>
+              <span class="muted small">
+                {t('胡桃木星图桌案、古羊皮航海图或蔚蓝远海', 'Walnut Desk, Portolan Chart, or Horizon Ocean')}
+              </span>
+            </div>
+            <div class="seg small" role="group" aria-label={t('桌面背景', 'Tabletop Backdrop')}>
+              <For each={BACKDROP_CYCLE}>
+                {(bd) => (
+                  <button
+                    type="button"
+                    aria-pressed={boardBackdrop() === bd}
+                    classList={{ on: boardBackdrop() === bd }}
+                    onClick={() => applyBoardBackdrop(bd, props.renderer)}
+                  >
+                    {t(BACKDROP_LABEL[bd].zh, BACKDROP_LABEL[bd].en)}
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+
+          <div style={DIVIDER_ROW_STYLE}>
+            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '1px' }}>
+              <span style={{ 'font-weight': '600' }}>{t('微缩生态动效与音效', 'Motion & Sound')}</span>
+              <span class="muted small">
+                {t('风车/海浪动效（空闲自动省电）与桌游合成音效', 'Eco-animations (idle power-save) & tabletop SFX')}
+              </span>
+            </div>
+            <div class="row" style={{ gap: '6px' }}>
+              <div class="seg small" role="group" aria-label={t('微缩生态动效', 'Eco Motion')}>
+                <button
+                  type="button"
+                  aria-pressed={ecoMotion()}
+                  classList={{ on: ecoMotion() }}
+                  onClick={() => applyEcoMotion(true, props.renderer)}
+                >
+                  {t('动效开', 'Motion')}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!ecoMotion()}
+                  classList={{ on: !ecoMotion() }}
+                  onClick={() => applyEcoMotion(false, props.renderer)}
+                >
+                  {t('静景', 'Still')}
+                </button>
+              </div>
+              <div class="seg small" role="group" aria-label={t('桌游音效', 'Sound')}>
+                <button
+                  type="button"
+                  aria-pressed={!muted()}
+                  classList={{ on: !muted() }}
+                  onClick={() => muted() && setMuted(toggleMute())}
+                >
+                  {t('音效开', 'Sound')}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={muted()}
+                  classList={{ on: muted() }}
+                  onClick={() => !muted() && setMuted(toggleMute())}
+                >
+                  {t('静音', 'Muted')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section data-testid="a11y-settings-section">
+        <h4>{t('新手辅助、语言与无障碍', 'Guidance, Language & Accessibility')}</h4>
+        <div class="rules-box" style={{ gap: '6px', padding: '8px 11px' }}>
+          <div style={SETTING_ROW_STYLE}>
+            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '1px' }}>
+              <span style={{ 'font-weight': '600' }}>{t('开局选点参谋', 'Setup Advisor')}</span>
+              <span class="muted small">
+                {t('单机开局建村时在棋盘标注 S/A/B 高产推荐点位', 'Highlights top S/A/B starting vertices in solo games')}
+              </span>
+            </div>
+            <div class="seg small" role="group" aria-label={t('开局选点参谋', 'Setup Advisor')}>
+              <button
+                type="button"
+                aria-pressed={advisor()}
+                classList={{ on: advisor() }}
+                onClick={() => !advisor() && toggleAdvisor()}
+              >
+                {t('开启推荐', 'On')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={!advisor()}
+                classList={{ on: !advisor() }}
+                onClick={() => advisor() && toggleAdvisor()}
+              >
+                {t('关闭', 'Off')}
+              </button>
+            </div>
+          </div>
+
+          <div style={DIVIDER_ROW_STYLE}>
+            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '1px' }}>
               <span style={{ 'font-weight': '600' }}>{t('界面语言', 'Language')}</span>
               <span class="muted small">
                 {t('即时切换全局界面语言', 'Instantly switch UI display language')}
@@ -199,14 +351,8 @@ export function ShortcutsModal(props: ShortcutsModalProps) {
             </div>
           </div>
 
-          <div
-            style={{
-              ...SETTING_ROW_STYLE,
-              'padding-top': '8px',
-              'border-top': '1px solid var(--divider-line)',
-            }}
-          >
-            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
+          <div style={DIVIDER_ROW_STYLE}>
+            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '1px' }}>
               <span style={{ 'font-weight': '600' }}>
                 {t('色盲高对比纹章模式', 'Colorblind Symbols')}
               </span>
@@ -238,7 +384,7 @@ export function ShortcutsModal(props: ShortcutsModalProps) {
                 classList={{ on: isColorblind() }}
                 onClick={() => handleSetColorblind(true)}
               >
-                {t('开启（棋子几何徽记 + 地形文字标）', 'On (Piece Symbols + Hex Labels)')}
+                {t('开启（几何徽记 + 文字标）', 'On (Symbols + Labels)')}
               </button>
             </div>
           </div>
@@ -252,8 +398,8 @@ export function ShortcutsModal(props: ShortcutsModalProps) {
           style={{
             display: 'grid',
             'grid-template-columns': 'repeat(auto-fit, minmax(220px, 1fr))',
-            gap: '7px 12px',
-            padding: '10px 12px',
+            gap: '6px 10px',
+            padding: '9px 11px',
           }}
         >
           <For each={SHORTCUT_ITEMS}>
@@ -302,12 +448,12 @@ export function ShortcutsModal(props: ShortcutsModalProps) {
       <footer>
         <span class="muted small">
           {t(
-            '提示：对局中在非输入框状态下可直接触发快捷键',
-            'Tip: Shortcuts are active whenever focus is outside text inputs',
+            '提示：对局中按 ? 可随时打开本面板',
+            'Tip: Press ? anytime in-game to open this panel',
           )}
         </span>
         <button type="button" class="primary" onClick={props.onClose}>
-          {t('关闭', 'Close')}
+          {t('完成', 'Done')}
         </button>
       </footer>
     </Modal>

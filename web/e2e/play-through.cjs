@@ -44,13 +44,16 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     throw new Error('embedded lobby exposes online play');
   }
   await page.waitForFunction(() => !document.querySelector('.lobby button.primary')?.disabled);
-  if (FOG) await page.click('.seg >> text=航海 · 迷雾');
-  else if (SEA) await page.click('.seg >> text=航海 · 群岛');
+  if (FOG) {
+    await page.click('.expand-scenarios-btn');
+    await page.click('.seg >> text=航海 · 迷雾');
+  } else if (SEA) await page.click('.seg >> text=航海 · 群岛');
   await page.click(`.seg >> text=${PLAYERS} 人`);
   await page.waitForTimeout(300);
   await page.screenshot({ path: `${OUT}/p1-${P}lobby.png` });
+  await page.click('details.house-rules summary');
   await page.click('.seg >> text=先手');
-  await page.click('text=快速');
+  await page.click('.seg >> text=快速');
   // E2E_AI=简单|普通|困难 picks the bot difficulty.
   if (process.env.E2E_AI) await page.click(`.seg >> text=${process.env.E2E_AI}`);
   await page.click('text=开始游戏');
@@ -432,6 +435,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
   await mobile.goto(URL);
   await mobile.waitForFunction(() => !document.querySelector('.lobby button.primary')?.disabled);
   await mobile.screenshot({ path: `${OUT}/p1-${P}mobile-lobby.png` });
+  await mobile.click('details.house-rules summary');
   await mobile.click('.seg >> text=先手');
   await mobile.click('text=开始游戏');
   await mobile.waitForFunction(() => window.__isle.game()?.legal().actions.length > 0, null, { timeout: 30000 });

@@ -169,6 +169,9 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
 
     // ---- 4. Automated AI spectator match -> GameOverModal -> PostGameStats ----
     const scenarioLabel = SCENARIO === 'FogIslands' ? '航海 · 迷雾' : '城邦与铁卫';
+    if (SCENARIO === 'FogIslands') {
+      await page.locator('.expand-scenarios-btn').click();
+    }
     await page.locator(`.seg button:has-text("${scenarioLabel}")`).first().click();
     await page.locator(`.seg button:has-text("${PLAYERS} 人")`).first().click();
 

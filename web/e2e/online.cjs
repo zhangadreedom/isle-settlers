@@ -304,6 +304,7 @@ async function playLoop(p, other, shared, deadline) {
     console.log('accounts: off on this server (run it with --data-dir to test them)');
     await host.page.fill('input[aria-label="昵称"]', 'Alice');
   }
+  await host.page.click('details.online-config summary');
   if (SEA) await host.page.click('.seg >> text=航海 · 群岛');
   await host.page.click(`.seg >> text=${PLAYERS} 人`);
   // E2E_AI=简单|普通|困难 sets the level of the bot filling the free seat.

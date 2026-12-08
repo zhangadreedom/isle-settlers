@@ -6,9 +6,8 @@ import { errorText } from '../game/text';
 import { account, accountsEnabled } from '../net/account';
 import { inviteLink, savedName, saveName, type Connection } from '../net/connection';
 import { AccountPanel, Verified } from './Account';
-import { MotionToggle, SoundToggle, ThemeToggle } from './Hud';
+import { SoundToggle } from './Hud';
 import { TierBadge } from './Ranking';
-import { LangToggle } from './ShortcutsModal';
 
 /** Name prompt shown when opening an invite link for the first time. */
 export function JoinPrompt(props: { room: string; onJoin: (name: string) => void; onCancel: () => void }) {
@@ -23,7 +22,7 @@ export function JoinPrompt(props: { room: string; onJoin: (name: string) => void
   };
   return (
     <div class="lobby-wrap">
-      <div class="lobby-stack">
+      <div class="lobby-stack" data-lobby-panel>
         <form class="panel lobby" onSubmit={submit}>
           <h1>加入房间</h1>
           <p class="muted">
@@ -97,6 +96,7 @@ export function RoomLobby(props: {
   onLeave: () => void;
   onOpenRules: () => void;
   onOpenWorkshop: () => void;
+  onOpenShortcuts?: () => void;
 }) {
   const c = props.conn;
   const [copied, setCopied] = createSignal(false);
@@ -131,7 +131,7 @@ export function RoomLobby(props: {
 
   return (
     <div class="lobby-wrap">
-      <div class="panel lobby room">
+      <div class="panel lobby room" data-lobby-panel>
         <Show
           when={c.room()}
           fallback={
@@ -161,10 +161,14 @@ export function RoomLobby(props: {
                   <button class="ghost small" onClick={props.onOpenRules}>
                     规则
                   </button>
-                  <LangToggle class="ghost small" />
-                  <ThemeToggle renderer={props.renderer} class="ghost small" />
-                  <MotionToggle renderer={props.renderer} class="ghost small" />
                   <SoundToggle class="ghost small" />
+                  <Show when={props.onOpenShortcuts}>
+                    {(openSettings) => (
+                      <button class="ghost small" onClick={() => openSettings()()} title="画面光影、语言、无障碍与快捷键 (?)">
+                        ⚙ 设置
+                      </button>
+                    )}
+                  </Show>
                 </div>
               </div>
               <Show when={roomToast()}>

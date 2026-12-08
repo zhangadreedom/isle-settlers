@@ -109,8 +109,9 @@ function serve() {
   await page.screenshot({ path: `${OUT}/embed-lobby.png` });
 
   await page.click(`.seg >> text=${PLAYERS} 人`);
+  await page.click('details.house-rules summary');
   await page.click('.seg >> text=先手');
-  await page.click('text=快速');
+  await page.click('.seg >> text=快速');
   await page.click(`.seg >> text=${AI}`);
   await page.click('text=开始游戏');
 
@@ -282,8 +283,8 @@ function serve() {
 
   // ---- back in the lobby: no storage, so no local history, and no crash ----
   await page.click('text=← 大厅');
-  await page.click('.lobby details summary');
-  const history = await page.$eval('.lobby details', (el) => el.textContent);
+  await page.click('button:has-text("本机回放")');
+  const history = await page.$eval('.modal', (el) => el.textContent);
   if (!history.includes('还没有已结束的本机对局')) errors.push(`unexpected local history without storage: ${history}`);
 
   // ---- every request stayed inside the sub-path and found its file ----

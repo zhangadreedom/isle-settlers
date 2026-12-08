@@ -440,7 +440,18 @@ export function HandBar(props: {
   return (
     <div class="handbar-wrap" data-inset>
       <Show when={g.replay}>{(r) => <ReplayBar game={g} replay={r()} />}</Show>
-      <div class="prompt">{prompt(g)}</div>
+      <div
+        class="prompt"
+        classList={{
+          'my-turn':
+            !g.replay &&
+            g.me !== null &&
+            g.view().winner === null &&
+            (g.view().toMove === g.me || g.view().current === g.me),
+        }}
+      >
+        {prompt(g)}
+      </div>
       <Show when={me()}>
         {(m) => (
           <div class="panel handbar">
@@ -493,7 +504,7 @@ export function HandBar(props: {
 
             <div class="actions">
               <Show when={g.has('RollDice')}>
-                <button class="primary" onClick={() => g.act((a) => a.type === 'RollDice')}>
+                <button class="primary roll-cta" onClick={() => g.act((a) => a.type === 'RollDice')}>
                   掷骰子
                 </button>
               </Show>
@@ -651,6 +662,7 @@ export function HandBar(props: {
                   发展卡
                   <SetView set={COSTS[3].cost} />
                 </button>
+                <span class="action-sep" aria-hidden="true" />
                 <Show
                   when={canActMain()}
                   fallback={
@@ -659,8 +671,10 @@ export function HandBar(props: {
                     </button>
                   }
                 >
-                  <button onClick={props.onTrade}>交易</button>
-                  <button class="primary" disabled={!g.has('EndTurn')} onClick={() => g.act((a) => a.type === 'EndTurn')}>
+                  <button class="trade-btn" onClick={props.onTrade}>
+                    交易
+                  </button>
+                  <button class="primary end-btn" disabled={!g.has('EndTurn')} onClick={() => g.act((a) => a.type === 'EndTurn')}>
                     {isPaired() ? '结束副回合' : '结束回合'}
                   </button>
                 </Show>
@@ -794,8 +808,8 @@ export function downloadReplay(record: import('../generated/proto').ReplayRecord
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-const THEME_ORDER: BoardTheme[] = ['day', 'sunset', 'night'];
-const THEME_LABEL: Record<BoardTheme, { zh: string; en: string }> = {
+export const THEME_ORDER: BoardTheme[] = ['day', 'sunset', 'night'];
+export const THEME_LABEL: Record<BoardTheme, { zh: string; en: string }> = {
   day: { zh: '晴日', en: 'Day' },
   sunset: { zh: '黄昏', en: 'Dusk' },
   night: { zh: '星夜', en: 'Night' },
@@ -825,19 +839,25 @@ function initialTheme(): BoardTheme {
   return 'day';
 }
 
+const [boardThemeSignal, setBoardThemeSignal] = createSignal<BoardTheme>(initialTheme());
+export const boardTheme = boardThemeSignal;
+
+export function applyBoardTheme(next: BoardTheme, renderer?: BoardRenderer): void {
+  setBoardThemeSignal(next);
+  syncUiThemeAttr(next);
+  try {
+    localStorage.setItem('isle.theme', next);
+  } catch {
+    // ignore blocked storage
+  }
+  renderer?.setTheme(next);
+}
+
 /** Cycles 3D board lighting atmosphere between Day, Sunset, and Tabletop Night. */
 export function ThemeToggle(props: { renderer?: BoardRenderer; class?: string }) {
-  const [theme, setThemeState] = createSignal<BoardTheme>(initialTheme());
   const cycle = () => {
-    const next = THEME_ORDER[(THEME_ORDER.indexOf(theme()) + 1) % THEME_ORDER.length];
-    setThemeState(next);
-    syncUiThemeAttr(next);
-    try {
-      localStorage.setItem('isle.theme', next);
-    } catch {
-      // ignore blocked storage
-    }
-    props.renderer?.setTheme(next);
+    const next = THEME_ORDER[(THEME_ORDER.indexOf(boardThemeSignal()) + 1) % THEME_ORDER.length];
+    applyBoardTheme(next, props.renderer);
   };
   return (
     <button
@@ -849,13 +869,13 @@ export function ThemeToggle(props: { renderer?: BoardRenderer; class?: string })
       )}
       onClick={cycle}
     >
-      {t(THEME_LABEL[theme()].zh, THEME_LABEL[theme()].en)}
+      {t(THEME_LABEL[boardThemeSignal()].zh, THEME_LABEL[boardThemeSignal()].en)}
     </button>
   );
 }
 
-const BACKDROP_CYCLE: BoardBackdrop[] = ['walnut', 'chart', 'horizon'];
-const BACKDROP_LABEL: Record<BoardBackdrop, { zh: string; en: string }> = {
+export const BACKDROP_CYCLE: BoardBackdrop[] = ['walnut', 'chart', 'horizon'];
+export const BACKDROP_LABEL: Record<BoardBackdrop, { zh: string; en: string }> = {
   walnut: { zh: '桌案', en: 'Desk' },
   chart: { zh: '海图', en: 'Chart' },
   horizon: { zh: '远海', en: 'Ocean' },
@@ -871,18 +891,24 @@ function initialBackdrop(): BoardBackdrop {
   return 'walnut';
 }
 
+const [boardBackdropSignal, setBoardBackdropSignal] = createSignal<BoardBackdrop>(initialBackdrop());
+export const boardBackdrop = boardBackdropSignal;
+
+export function applyBoardBackdrop(next: BoardBackdrop, renderer?: BoardRenderer): void {
+  setBoardBackdropSignal(next);
+  try {
+    localStorage.setItem('isle.backdrop', next);
+  } catch {
+    // ignore blocked storage
+  }
+  renderer?.setBackdrop(next);
+}
+
 /** Cycles the 3D outer environment between Royal Walnut Desk, Portolan Chart, and Horizon Ocean. */
 export function BackdropToggle(props: { renderer?: BoardRenderer; class?: string }) {
-  const [backdrop, setBackdropState] = createSignal<BoardBackdrop>(initialBackdrop());
   const cycle = () => {
-    const next = BACKDROP_CYCLE[(BACKDROP_CYCLE.indexOf(backdrop()) + 1) % BACKDROP_CYCLE.length];
-    setBackdropState(next);
-    try {
-      localStorage.setItem('isle.backdrop', next);
-    } catch {
-      // ignore blocked storage
-    }
-    props.renderer?.setBackdrop(next);
+    const next = BACKDROP_CYCLE[(BACKDROP_CYCLE.indexOf(boardBackdropSignal()) + 1) % BACKDROP_CYCLE.length];
+    applyBoardBackdrop(next, props.renderer);
   };
   return (
     <button
@@ -894,7 +920,7 @@ export function BackdropToggle(props: { renderer?: BoardRenderer; class?: string
       )}
       onClick={cycle}
     >
-      {t(BACKDROP_LABEL[backdrop()].zh, BACKDROP_LABEL[backdrop()].en)}
+      {t(BACKDROP_LABEL[boardBackdropSignal()].zh, BACKDROP_LABEL[boardBackdropSignal()].en)}
     </button>
   );
 }
@@ -909,28 +935,31 @@ function initialMotion(): boolean {
   return true;
 }
 
+const [ecoMotionSignal, setEcoMotionSignal] = createSignal<boolean>(initialMotion());
+export const ecoMotion = ecoMotionSignal;
+
+export function applyEcoMotion(next: boolean, renderer?: BoardRenderer): void {
+  setEcoMotionSignal(next);
+  try {
+    localStorage.setItem('isle.motion', next ? '1' : '0');
+  } catch {
+    // ignore blocked storage
+  }
+  renderer?.setEcoMotion(next);
+}
+
 /** Toggles miniature eco-animations (windmill sails, city flags, chimney smoke, ship swell). */
 export function MotionToggle(props: { renderer?: BoardRenderer; class?: string }) {
-  const [motion, setMotionState] = createSignal<boolean>(initialMotion());
-  const toggle = () => {
-    const next = !motion();
-    setMotionState(next);
-    try {
-      localStorage.setItem('isle.motion', next ? '1' : '0');
-    } catch {
-      // ignore blocked storage
-    }
-    props.renderer?.setEcoMotion(next);
-  };
+  const toggle = () => applyEcoMotion(!ecoMotionSignal(), props.renderer);
   return (
     <button
       type="button"
       class={props.class ?? 'ghost'}
-      aria-pressed={motion()}
-      title={motion() ? '微缩生态动效已开启（风车/战旗/炊烟/海浪），空闲自动休眠省电；点击切换静景' : '当前为静景模式，点击开启微缩生态动效'}
+      aria-pressed={ecoMotionSignal()}
+      title={ecoMotionSignal() ? '微缩生态动效已开启（风车/战旗/炊烟/海浪），空闲自动休眠省电；点击切换静景' : '当前为静景模式，点击开启微缩生态动效'}
       onClick={toggle}
     >
-      {motion() ? t('动效', 'Motion') : t('静景', 'Still')}
+      {ecoMotionSignal() ? t('动效', 'Motion') : t('静景', 'Still')}
     </button>
   );
 }
