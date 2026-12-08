@@ -222,12 +222,12 @@ export function ShortcutsModal(props: ShortcutsModalProps) {
 
           <div style={DIVIDER_ROW_STYLE}>
             <div style={{ display: 'flex', 'flex-direction': 'column', gap: '1px' }}>
-              <span style={{ 'font-weight': '600' }}>{t('桌面背景', 'Tabletop Backdrop')}</span>
+              <span style={{ 'font-weight': '600' }}>{t('外围场景', 'Outer Scene')}</span>
               <span class="muted small">
-                {t('胡桃木星图桌案、古羊皮航海图或蔚蓝远海', 'Walnut Desk, Portolan Chart, or Horizon Ocean')}
+                {t('胡桃桌案 / 羊皮海图（配 3D 实体桌游件）、生态群岛远景或极简远海', 'Walnut Desk / Portolan Chart (3D tabletop props), Living Archipelago, or Ocean')}
               </span>
             </div>
-            <div class="seg small" role="group" aria-label={t('桌面背景', 'Tabletop Backdrop')}>
+            <div class="seg small" role="group" aria-label={t('外围场景', 'Outer Scene')}>
               <For each={BACKDROP_CYCLE}>
                 {(bd) => (
                   <button

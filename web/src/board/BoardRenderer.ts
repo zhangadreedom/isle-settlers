@@ -30,6 +30,12 @@ import {
   updateSkyDomeColors,
   type BoardBackdrop,
 } from './backdrop';
+import { ArchipelagoSceneRig } from './archipelago-scene';
+import {
+  buildFallbackDiceTray,
+  TabletopPropsRig,
+  type TabletopState,
+} from './tabletop-props';
 import {
   loadPieceModels,
   loadTileModels,
@@ -39,6 +45,7 @@ import {
   type SheepArcSpec,
   type TileModelSet,
 } from './models';
+import { createSheepNodeMaterial, evalSheepSpotState } from './sheepMaterial';
 import {
   METROPOLIS_COLORS,
   PLAYER_COLORS,
@@ -49,7 +56,7 @@ import {
   THEME_CONFIGS,
 } from './palette';
 
-export type { BoardBackdrop };
+export type { BoardBackdrop, TabletopState };
 export type BoardTheme = 'day' | 'sunset' | 'night';
 
 const THEME_STORAGE_KEY = 'isle.theme';
@@ -439,8 +446,8 @@ const TOP = TILE_HEIGHT;
 const SQRT3_2 = Math.sqrt(3) / 2;
 const PIPS = [0, 0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1];
 /** Margin (world units) kept visible around the outermost tile centres: tiles, harbors & moat frame. */
-const MARGIN_X = 2.65;
-const MARGIN_Z = 2.45;
+const MARGIN_X = 1.58;
+const MARGIN_Z = 1.42;
 /** Instance capacity for per-spot meshes; covers 5–6 player seafaring boards (165 edges). */
 const MAX_SPOTS = 192;
 const CAMERA_DIR = new THREE.Vector3(0, 10.5, 8.5).normalize();
@@ -1400,6 +1407,7 @@ export class BoardRenderer {
   private readonly board = new THREE.Group();
   private readonly glbPiecesGroup = new THREE.Group();
   private readonly glbStaticMaterial: THREE.MeshStandardMaterial;
+  private readonly glbSheepMaterial: THREE.MeshStandardNodeMaterial;
   private readonly glbTintMaterial: THREE.MeshStandardMaterial;
   private readonly glbTrackMaterial: THREE.MeshStandardMaterial;
   private readonly glbGlowMaterial: THREE.MeshStandardMaterial;
@@ -1428,6 +1436,11 @@ export class BoardRenderer {
   private activeResourceBursts: ResourceBurstInstance[] = [];
   private readonly diceGroup = new THREE.Group();
   private readonly diceMaterial: THREE.MeshStandardMaterial;
+  private readonly tabletopProps = new TabletopPropsRig();
+  private readonly archipelagoScene = new ArchipelagoSceneRig();
+  private moatMaxX = 4.35;
+  private moatMaxZ = 4.0;
+  private lastDiceFaces: [number, number] = [6, 2];
   private diceTrayGroup: THREE.Group | null = null;
   private diceAnchor: [number, number] = [4.5, 2.9];
   private dieIvoryMesh: THREE.Mesh | null = null;
@@ -1449,6 +1462,7 @@ export class BoardRenderer {
   private tileRotorGroups: RotorGroup[] = [];
   private tileSmokeSpots: SmokeSourceSpot[] = [];
   private pastureSheep: THREE.InstancedMesh | null = null;
+  private pastureSheepGait: THREE.InstancedBufferAttribute | null = null;
   private pastureSheepSpots: PastureSheepSpot[] = [];
   private mountainCarts: LayeredBatch | null = null;
   private mountainCartSpots: MountainCartSpot[] = [];
@@ -1751,6 +1765,8 @@ export class BoardRenderer {
       this.outerDeckHorizon,
       this.astrolabeBrassMesh,
       this.astrolabePortolanMesh,
+      this.tabletopProps.root,
+      this.archipelagoScene.root,
       this.innerLagoon,
       this.raidChannelHolder,
       this.shallows,
@@ -1766,6 +1782,7 @@ export class BoardRenderer {
       metalness: 0.12,
       side: THREE.DoubleSide,
     });
+    this.glbSheepMaterial = createSheepNodeMaterial();
     this.glbTintMaterial = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
@@ -1836,7 +1853,18 @@ export class BoardRenderer {
       roughness: 0.28,
       metalness: 0.16,
     });
+    const fbTray = buildFallbackDiceTray();
+    this.diceTrayGroup = fbTray.group;
+    const fbDieGeo = new THREE.BoxGeometry(0.21, 0.21, 0.21);
+    const fbIvoryMat = new THREE.MeshStandardMaterial({ color: 0xf7f0df, roughness: 0.32, metalness: 0.08 });
+    const fbCrimsonMat = new THREE.MeshStandardMaterial({ color: 0xb52b31, roughness: 0.34, metalness: 0.1 });
+    this.dieIvoryMesh = new THREE.Mesh(fbDieGeo, fbIvoryMat);
+    this.dieCrimsonMesh = new THREE.Mesh(fbDieGeo, fbCrimsonMat);
+    this.dieIvoryMesh.castShadow = this.dieIvoryMesh.receiveShadow = true;
+    this.dieCrimsonMesh.castShadow = this.dieCrimsonMesh.receiveShadow = true;
+    this.diceGroup.add(fbTray.group, this.dieIvoryMesh, this.dieCrimsonMesh);
     this.diceGroup.visible = false;
+    this.sceneDisposables.push(...fbTray.disposables, fbDieGeo, fbIvoryMat, fbCrimsonMat);
     this.glbPiecesGroup.add(this.smokePuffs, this.diceGroup);
 
     this.applyTheme(readSavedTheme());
@@ -1966,6 +1994,7 @@ export class BoardRenderer {
       workshopOverlayMaterial,
       this.workshopOverlays,
       this.glbStaticMaterial,
+      this.glbSheepMaterial,
       this.glbTintMaterial,
       this.glbTrackMaterial,
       this.glbGlowMaterial,
@@ -2225,7 +2254,7 @@ export class BoardRenderer {
         if (proj > coastProj) coastProj = proj;
       }
       const frameProj = this.frameOuterProjection(dx, dz);
-      const dist = Math.max(coastProj + 2.62, frameProj > 0 ? frameProj + 1.38 : 0);
+      const dist = Math.max(coastProj + 2.08, frameProj > 0 ? frameProj + 1.02 : 0);
       if (dist < bestScore) {
         bestScore = dist;
         chosen = [dx * dist, dz * dist];
@@ -2234,11 +2263,67 @@ export class BoardRenderer {
     return chosen;
   }
 
+  private isTabletopBackdrop(): boolean {
+    return this._backdrop === 'walnut' || this._backdrop === 'chart';
+  }
+
+  /** Stations the octagonal dice tray & resting 3D dice permanently on the SE tabletop (`walnut` / `chart`). */
+  private parkRestingDiceOnTable(): void {
+    if (this.activeDiceSpecs.length > 0) return;
+    if (!this.isTabletopBackdrop() || !this.topology || !this.dieIvoryMesh || !this.dieCrimsonMesh) {
+      this.diceGroup.visible = false;
+      return;
+    }
+    const [anchorX, anchorZ] = this.findClearDiceSeaSpot();
+    this.diceAnchor = [anchorX, anchorZ];
+    const trayScale = 1.32;
+    const trayY = -0.148;
+    const dieScale = this.diceTrayGroup ? 1.34 : 1.48;
+    const yFloor = this.diceTrayGroup ? trayY + 0.032 * trayScale : -0.132;
+    if (this.diceTrayGroup) {
+      this.diceTrayGroup.position.set(anchorX, trayY, anchorZ);
+      this.diceTrayGroup.scale.setScalar(trayScale);
+      this.diceTrayGroup.visible = true;
+    }
+    const placeDie = (mesh: THREE.Mesh, face: number, ox: number, oz: number, yaw: number) => {
+      const qRest = dieFaceUpQuat(face, yaw);
+      const mRot = new THREE.Matrix4().makeRotationFromQuaternion(qRest);
+      const me = mRot.elements;
+      const supportY = 0.084 * (Math.abs(me[1]) + Math.abs(me[5]) + Math.abs(me[9])) + 0.026;
+      mesh.position.set(anchorX + ox, yFloor + supportY * dieScale, anchorZ + oz);
+      mesh.quaternion.copy(qRest);
+      mesh.scale.setScalar(dieScale);
+      mesh.visible = true;
+    };
+    placeDie(this.dieIvoryMesh, this.lastDiceFaces[0], -0.26, -0.02, 0.28);
+    placeDie(this.dieCrimsonMesh, this.lastDiceFaces[1], 0.26, 0.04, -0.34);
+    if (this.dieEventMesh) this.dieEventMesh.visible = false;
+    this.diceGroup.visible = true;
+  }
+
+  /** Updates 3D bank resource/dev card stack heights & Longest Road / Largest Army plaques. */
+  setTabletopState(state: TabletopState | null): void {
+    this.tabletopProps.setState(state);
+    this.requestRender();
+  }
+
+  /** Projects a 3D bank resource slot (`0..4`, or `5` for dev deck) into container CSS pixels. */
+  projectBankSlot(slotIndex: number): { x: number; y: number } | null {
+    if (!this.isTabletopBackdrop()) return null;
+    const world = this.tabletopProps.bankSlotWorldPosition(slotIndex);
+    const v = world.project(this.camera);
+    return {
+      x: ((v.x + 1) / 2) * this.container.clientWidth,
+      y: ((1 - v.y) / 2) * this.container.clientHeight,
+    };
+  }
+
   /** Tosses sculpted 3D Ivory & Crimson pip dice (plus Citadels' Event Die) onto the octagonal walnut & crimson-leather `Ritual_DiceTray`. */
   roll3DDice(d1: number, d2: number, opts?: { citadels?: boolean; barbarianEvent?: boolean }): void {
     if (!this.dieIvoryMesh || !this.dieCrimsonMesh) return;
     const f1 = Math.max(1, Math.min(6, d1 | 0));
     const f2 = Math.max(1, Math.min(6, d2 | 0));
+    this.lastDiceFaces = [f1, f2];
     const seed = f1 * 13 + f2 * 29 + Math.floor(performance.now() * 0.01);
     const rand = prng(seed);
 
@@ -2346,7 +2431,10 @@ export class BoardRenderer {
 
     this.outerDeckWalnut.visible = this._backdrop === 'walnut';
     this.outerDeckChart.visible = this._backdrop === 'chart';
-    this.outerDeckHorizon.visible = this._backdrop === 'horizon';
+    this.outerDeckHorizon.visible = this._backdrop === 'horizon' || this._backdrop === 'archipelago';
+    this.tabletopProps.applyTheme(theme, this.isTabletopBackdrop());
+    this.archipelagoScene.applyTheme(theme, this._backdrop === 'archipelago');
+    this.parkRestingDiceOnTable();
     this.walnutDeckMat.color.setHex(atm.deckTint);
     this.chartDeckMat.color.setHex(atm.deckTint);
     this.horizonDeckMat.color.setHex(atm.deckTint);
@@ -2398,8 +2486,9 @@ export class BoardRenderer {
   }
 
   private syncRaidChannelVisibility(): void {
-    const showChannel = this.barbarianPosValue !== null && this._backdrop !== 'horizon' && Boolean(this.topology);
+    const showChannel = this.barbarianPosValue !== null && this.isTabletopBackdrop() && Boolean(this.topology);
     this.raidChannelHolder.visible = showChannel;
+    this.tabletopProps.layoutAroundBoard(this.moatMaxX, this.moatMaxZ, showChannel);
     if (!showChannel || !this.topology) return;
     const steps = this.barbarianStepsValue;
     const key = `${this.tileXZ.length}:${steps}`;
@@ -2754,6 +2843,7 @@ export class BoardRenderer {
     }
 
     this.wakeEco();
+    this.parkRestingDiceOnTable();
     this.updatePieces(performance.now());
     this.requestRender();
   }
@@ -2794,13 +2884,18 @@ export class BoardRenderer {
     const astrolabeSpan = Math.max(moat.maxAbsX, moat.maxAbsZ) * 3.15 + 3.6;
     this.astrolabeBrassMesh.scale.set(astrolabeSpan, 1, astrolabeSpan);
     this.astrolabePortolanMesh.scale.set(astrolabeSpan, 1, astrolabeSpan);
+    this.moatMaxX = moat.maxAbsX;
+    this.moatMaxZ = moat.maxAbsZ;
+    this.tabletopProps.layoutAroundBoard(moat.maxAbsX, moat.maxAbsZ, this.barbarianPosValue !== null && this.isTabletopBackdrop());
+    this.archipelagoScene.layoutAroundBoard(moat.maxAbsX, moat.maxAbsZ);
+    this.parkRestingDiceOnTable();
     const maxX = Math.max(...this.tileXZ.map(([x]) => Math.abs(x)));
     const maxZ = Math.max(...this.tileXZ.map(([, z]) => Math.abs(z)));
     this.extent = {
-      x: Math.max(maxX + MARGIN_X, moat.maxAbsX + 0.34),
-      z: Math.max(maxZ + MARGIN_Z, moat.maxAbsZ + 0.34),
+      x: Math.max(maxX + MARGIN_X, moat.maxAbsX + 0.12),
+      z: Math.max(maxZ + MARGIN_Z, moat.maxAbsZ + 0.12),
     };
-    const r = Math.max(maxX, maxZ, moat.maxAbsX, moat.maxAbsZ) + 2.2;
+    const r = Math.max(maxX, maxZ, moat.maxAbsX, moat.maxAbsZ) + 4.4;
     Object.assign(this.sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r });
     this.sun.shadow.camera.updateProjectionMatrix();
     this.resize();
@@ -2909,6 +3004,7 @@ export class BoardRenderer {
     this.tileRotorGroups = [];
     this.tileSmokeSpots = [];
     this.pastureSheep = null;
+    this.pastureSheepGait = null;
     this.pastureSheepSpots = [];
     this.mountainCarts = null;
     this.mountainCartSpots = [];
@@ -2976,14 +3072,18 @@ export class BoardRenderer {
           this.tileRotorGroups.push({ mesh: rotors, spots: rotorSpots });
         }
 
-        const sheepMesh =
-          code === 2 && tileEntry.sheep && tileEntry.sheepArcs?.length
-            ? this.instanced(tileEntry.sheep, this.glbStaticMaterial, matching.length * tileEntry.sheepArcs.length)
-            : null;
-        if (sheepMesh) {
+        let sheepMesh: THREE.InstancedMesh | null = null;
+        if (code === 2 && tileEntry.sheep && tileEntry.sheepArcs?.length) {
+          const sheepCap = matching.length * tileEntry.sheepArcs.length;
+          const sheepGeo = tileEntry.sheep.clone();
+          const gaitAttr = new THREE.InstancedBufferAttribute(new Float32Array(sheepCap * 4), 4);
+          gaitAttr.setUsage(THREE.DynamicDrawUsage);
+          sheepGeo.setAttribute('aSheepGait', gaitAttr);
+          sheepMesh = this.instanced(sheepGeo, this.glbSheepMaterial, sheepCap);
           this.board.add(sheepMesh);
-          this.disposables.push(sheepMesh);
+          this.disposables.push(sheepGeo, sheepMesh);
           this.pastureSheep = sheepMesh;
+          this.pastureSheepGait = gaitAttr;
         }
 
         const cartBatch =
@@ -3485,6 +3585,8 @@ export class BoardRenderer {
     this.onHoverTile = undefined;
     this.resizeObserver.disconnect();
     this.controls.dispose();
+    this.tabletopProps.dispose();
+    this.archipelagoScene.dispose();
     this.beach.geometry.dispose();
     this.shallows.geometry.dispose();
     this.innerLagoon.geometry.dispose();
@@ -3964,7 +4066,7 @@ export class BoardRenderer {
       if (this.shoalFishSilver) this.commit(this.shoalFishSilver, nSilver);
     }
 
-    // Pasture 5 frolicking sheep running & hopping back-and-forth along curved meadow arcs
+    // Pasture 5 frolicking sheep running with full multi-joint leg/knee/head/tail gait along meadow arcs
     if (this.pastureSheep && this.pastureSheepSpots.length) {
       this.pastureSheepSpots.forEach((sp, idx) => {
         const { arc } = sp;
@@ -3974,37 +4076,34 @@ export class BoardRenderer {
             ? Math.sin(((now - boostStart) / PRODUCTION_BOOST_MS) * Math.PI)
             : 0;
         const raw = this._ecoMotion
-          ? ((now * 0.000185 + sp.tilePhase + arc.phase + boost * 0.12) % 1 + 1) % 1
+          ? (((now * 0.000185 + sp.tilePhase + arc.phase + boost * 0.12) % 1) + 1) % 1
           : (sp.tilePhase + arc.phase) % 1;
-        const w = raw * Math.PI * 2;
-        const u = 0.5 - 0.5 * Math.cos(w);
-        const angBl = ((arc.degA + (arc.degB - arc.degA) * u) * Math.PI) / 180;
-        const rr = arc.rA + (arc.rB - arc.rA) * u;
+        const st = evalSheepSpotState(arc, raw, ecoActive, boost);
+        const angBl = ((arc.degA + (arc.degB - arc.degA) * st.u) * Math.PI) / 180;
+        const rr = arc.rA + (arc.rB - arc.rA) * st.u + st.drTurn;
         const lx = rr * Math.cos(angBl);
         const lz = -rr * Math.sin(angBl);
 
         const hs = arc.heights;
-        const hf = Math.min(hs.length - 1, Math.max(0, u * (hs.length - 1)));
+        const hf = Math.min(hs.length - 1, Math.max(0, st.u * (hs.length - 1)));
         const h0 = Math.floor(hf);
         const h1 = Math.min(hs.length - 1, h0 + 1);
         const baseY = hs[h0] + (hs[h1] - hs[h0]) * (hf - h0);
-
-        const speedEnv = ecoActive ? Math.abs(Math.sin(w)) : 0;
-        const strideU = ((u * arc.strides) % 1 + 1) % 1;
-        const hopY = ecoActive ? Math.sin(Math.PI * strideU) * arc.hop * speedEnv * (1 + boost * 0.45) : 0;
-        const pitch = ecoActive ? Math.cos(Math.PI * strideU) * 0.13 * speedEnv : 0;
-        const turnOffset = (0.5 - 0.5 * Math.tanh(6.5 * Math.sin(w))) * Math.PI;
 
         const cosY = Math.cos(sp.tileYaw);
         const sinY = Math.sin(sp.tileYaw);
         const wx = sp.cx + lx * cosY + lz * sinY;
         const wz = sp.cz - lx * sinY + lz * cosY;
 
-        euler.set(pitch, sp.tileYaw + angBl + turnOffset, 0);
+        if (this.pastureSheepGait) {
+          this.pastureSheepGait.setXYZW(idx, st.phi, st.runEnv, st.bmix, st.turnSigned);
+        }
+        euler.set(st.pitch, sp.tileYaw + angBl + st.yawOff, 0, 'YXZ');
         qSub.setFromEuler(euler);
         s.set(arc.scale, arc.scale, arc.scale);
-        this.pastureSheep!.setMatrixAt(idx, m.compose(p.set(wx, baseY + hopY, wz), qSub, s));
+        this.pastureSheep!.setMatrixAt(idx, m.compose(p.set(wx, baseY + st.hopY, wz), qSub, s));
       });
+      if (this.pastureSheepGait) this.pastureSheepGait.needsUpdate = true;
       this.commit(this.pastureSheep, this.pastureSheepSpots.length);
     }
 
@@ -4592,22 +4691,31 @@ export class BoardRenderer {
     }
 
     // 3D Physical Dice Set (`Die_Ivory`, `Die_Crimson`, `Die_Event`) ballistic toss, multi-bounce & exact face settle
+    if (ecoActive) {
+      this.tabletopProps.updateEco(now);
+      this.archipelagoScene.updateEco(now);
+    }
     if (this.diceGroup.visible && this.activeDiceSpecs.length) {
-      const totalDiceMs = DICE_ROLL_MS + DICE_HOLD_MS + DICE_FADE_MS;
+      const onTabletop = this.isTabletopBackdrop();
+      const totalDiceMs = onTabletop ? DICE_ROLL_MS + 90 : DICE_ROLL_MS + DICE_HOLD_MS + DICE_FADE_MS;
       const elapsedAll = now - this.diceAnimStart;
       if (elapsedAll >= totalDiceMs + 90) {
-        this.diceGroup.visible = false;
         this.activeDiceSpecs = [];
+        if (onTabletop) {
+          if (this.dieEventMesh) this.dieEventMesh.visible = false;
+        } else {
+          this.diceGroup.visible = false;
+        }
       } else {
         animating = true;
         const trayScale = 1.32;
         const dieScaleBase = this.diceTrayGroup ? 1.34 : 1.48;
-        const onTabletop = this._backdrop !== 'horizon';
         const trayY = onTabletop ? -0.148 : WATER - 0.005;
         const yFloor = this.diceTrayGroup ? trayY + 0.032 * trayScale : (onTabletop ? -0.132 : WATER + 0.02);
         if (this.diceTrayGroup) {
-          const trayFade =
-            elapsedAll > DICE_ROLL_MS + DICE_HOLD_MS
+          const trayFade = onTabletop
+            ? 1
+            : elapsedAll > DICE_ROLL_MS + DICE_HOLD_MS
               ? Math.max(0.001, 1 - smooth01(Math.min(1, (elapsedAll - DICE_ROLL_MS - DICE_HOLD_MS) / DICE_FADE_MS)))
               : Math.min(1, 0.92 + 0.08 * smooth01(elapsedAll / 120));
           const trayBob = !onTabletop && ecoActive ? Math.sin(now * 0.0021) * 0.005 : 0;
@@ -4622,7 +4730,7 @@ export class BoardRenderer {
         for (const ds of this.activeDiceSpecs) {
           const dt = Math.max(0, elapsedAll - ds.delayMs);
           let fadeScale = 1;
-          if (dt > DICE_ROLL_MS + DICE_HOLD_MS) {
+          if (!onTabletop && dt > DICE_ROLL_MS + DICE_HOLD_MS) {
             const uf = Math.min(1, (dt - DICE_ROLL_MS - DICE_HOLD_MS) / DICE_FADE_MS);
             fadeScale = Math.max(0.001, 1 - smooth01(uf));
           }

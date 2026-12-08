@@ -10,15 +10,15 @@
 import * as THREE from 'three/webgpu';
 import type { BoardTheme } from './BoardRenderer';
 
-export type BoardBackdrop = 'walnut' | 'chart' | 'horizon';
+export type BoardBackdrop = 'walnut' | 'chart' | 'archipelago' | 'horizon';
 
 export const BACKDROP_STORAGE_KEY = 'isle.backdrop';
-export const BACKDROP_ORDER: readonly BoardBackdrop[] = ['walnut', 'chart', 'horizon'];
+export const BACKDROP_ORDER: readonly BoardBackdrop[] = ['walnut', 'chart', 'archipelago', 'horizon'];
 
 export function readSavedBackdrop(): BoardBackdrop {
   try {
     const raw = localStorage.getItem(BACKDROP_STORAGE_KEY);
-    if (raw === 'walnut' || raw === 'chart' || raw === 'horizon') return raw;
+    if (raw === 'walnut' || raw === 'chart' || raw === 'archipelago' || raw === 'horizon') return raw;
   } catch {
     // Ignore blocked storage in private browsing / sandboxed embed.
   }
@@ -128,6 +128,47 @@ export const BACKDROP_ATMOSPHERES: Record<BoardBackdrop, Record<BoardTheme, Back
       lagoonDeep: 0x0b3a54,
       inlayOpacity: 0.74,
       inlayColor: 0xb8cde6,
+    },
+  },
+  archipelago: {
+    day: {
+      skyHorizon: 0xe8f9ff,
+      skyMid: 0x8ed2f6,
+      skyZenith: 0x4ca6e6,
+      skyLower: 0x4ec6e2,
+      fogColor: 0xd4f2fc,
+      deckTint: 0xffffff,
+      lagoonShallow: 0x6ceef6,
+      lagoonMid: 0x38c8e6,
+      lagoonDeep: 0x249fd0,
+      inlayOpacity: 0,
+      inlayColor: 0xffffff,
+    },
+    sunset: {
+      skyHorizon: 0xf9b684,
+      skyMid: 0xc06f79,
+      skyZenith: 0x463058,
+      skyLower: 0x367b98,
+      fogColor: 0xeba987,
+      deckTint: 0xffd4b6,
+      lagoonShallow: 0x50d1db,
+      lagoonMid: 0x2996b8,
+      lagoonDeep: 0x1a6b8d,
+      inlayOpacity: 0,
+      inlayColor: 0xffffff,
+    },
+    night: {
+      skyHorizon: 0x1d3c5d,
+      skyMid: 0x10243b,
+      skyZenith: 0x06101e,
+      skyLower: 0x0d2a43,
+      fogColor: 0x15314d,
+      deckTint: 0x78a4cc,
+      lagoonShallow: 0x2cb6ce,
+      lagoonMid: 0x176c8e,
+      lagoonDeep: 0x0d405e,
+      inlayOpacity: 0,
+      inlayColor: 0xffffff,
     },
   },
   horizon: {

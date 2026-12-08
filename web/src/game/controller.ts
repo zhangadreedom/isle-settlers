@@ -219,6 +219,13 @@ export function createGame(source: GameSource, renderer: BoardRenderer) {
       if (s.view.phase.type !== 'MoveRobber' && mode() !== 'chase') setVictimChoice(null);
       setRouteChoice(null);
     });
+    renderer.setTabletopState({
+      bank: s.view.bank,
+      devDeckLen: s.view.devDeckLen,
+      longestRoadOwner: s.view.longestRoadOwner,
+      largestArmyOwner: s.view.largestArmyOwner,
+      seafaring,
+    });
     renderer.setPieces(
       {
         buildings: s.view.buildings,
@@ -544,7 +551,10 @@ export function createGame(source: GameSource, renderer: BoardRenderer) {
       const sources = tiles.filter((t) => PRODUCES[board.terrain[t]] === r);
       for (let i = 0; i < count; i++) {
         const t = sources[i % Math.max(1, sources.length)];
-        const from = t === undefined ? { x: innerWidth / 2, y: innerHeight / 2 } : renderer.project('tile', t);
+        const from =
+          t === undefined
+            ? (renderer.projectBankSlot(r) ?? { x: innerWidth / 2, y: innerHeight / 2 })
+            : renderer.project('tile', t);
         out.push({ id: ++flightId, from, seat, resource: r });
         if (t !== undefined) bursts3D.push({ tile: t, seat, resource: r });
       }
@@ -569,6 +579,7 @@ export function createGame(source: GameSource, renderer: BoardRenderer) {
     renderer.onPick = undefined;
     renderer.onHoverTile = undefined;
     renderer.setHighlights(null);
+    renderer.setTabletopState(null);
     source.dispose();
   }
 

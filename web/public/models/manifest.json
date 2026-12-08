@@ -1,18 +1,18 @@
 {
   "version": 1,
-  "hash": "28cd3db985",
+  "hash": "a69893cd55",
   "compression": "EXT_meshopt_compression",
   "packs": {
     "pieces": {
       "file": "pieces.glb",
-      "bytes": 1336280
+      "bytes": 1336436
     },
     "tiles": {
       "file": "tiles.glb",
-      "bytes": 1221720
+      "bytes": 1227688
     }
   },
-  "totalBytes": 2558000,
+  "totalBytes": 2564124,
   "assets": {
     "Piece_City": {
       "source": "Piece_City.glb",
@@ -106,8 +106,8 @@
     },
     "Tile_Pasture": {
       "source": "Tile_Pasture.glb",
-      "rawTris": 34434,
-      "finalTris": 9144
+      "rawTris": 39418,
+      "finalTris": 9283
     },
     "Tile_Mountains": {
       "source": "Tile_Mountains.glb",

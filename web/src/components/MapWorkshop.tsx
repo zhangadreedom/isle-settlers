@@ -175,7 +175,7 @@ export function MapWorkshopModal(props: MapWorkshopModalProps) {
     (() => {
       try {
         const v = localStorage.getItem('isle.backdrop');
-        if (v === 'walnut' || v === 'chart' || v === 'horizon') return v;
+        if (v === 'walnut' || v === 'chart' || v === 'archipelago' || v === 'horizon') return v;
       } catch {
         // ignore
       }
@@ -1057,7 +1057,7 @@ export function MapWorkshopModal(props: MapWorkshopModalProps) {
 
               <Show when={canvasMode() === '3d'}>
                 <div class="row" style={{ gap: '6px' }}>
-                  <div class="seg small" title="切换 3D 沙盘桌案/海图/远海背景">
+                  <div class="seg small" title="切换 3D 沙盘桌案/海图/群岛/远海背景">
                     <button
                       classList={{ on: boardBackdrop() === 'walnut' }}
                       onClick={() => setBoardBackdrop('walnut')}
@@ -1069,6 +1069,12 @@ export function MapWorkshopModal(props: MapWorkshopModalProps) {
                       onClick={() => setBoardBackdrop('chart')}
                     >
                       海图
+                    </button>
+                    <button
+                      classList={{ on: boardBackdrop() === 'archipelago' }}
+                      onClick={() => setBoardBackdrop('archipelago')}
+                    >
+                      群岛
                     </button>
                     <button
                       classList={{ on: boardBackdrop() === 'horizon' }}

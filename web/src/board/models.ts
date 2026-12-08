@@ -11,6 +11,7 @@
 
 import * as THREE from 'three/webgpu';
 import { MODEL_PACK_VERSION } from './model-version';
+import { attachSheepSkinAttributes } from './sheepMaterial';
 
 export interface AssetLayers {
   static?: THREE.BufferGeometry;
@@ -43,6 +44,7 @@ export interface SheepArcSpec {
   phase: number;
   strides: number;
   hop: number;
+  boundMix?: number;
   heights: number[];
 }
 
@@ -753,6 +755,7 @@ export function loadTileModels(): Promise<TileModelSet | null> {
             }
           } else if (ch.name.endsWith('__sheep')) {
             entry.sheep = unpackMeshGeometry(mesh);
+            attachSheepSkinAttributes(entry.sheep);
             if (Array.isArray(mesh.userData?.sheepArcs)) {
               entry.sheepArcs = mesh.userData.sheepArcs as SheepArcSpec[];
             }

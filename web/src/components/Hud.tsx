@@ -481,6 +481,55 @@ export function HandBar(props: {
               </Show>
             </div>
 
+            <Show when={g.view().players[m().seat]}>
+              {(pub) => (
+                <div class="piece-reserve" aria-label={t('剩余棋子备件', 'Remaining Pieces')}>
+                  <span
+                    class="reserve-chip"
+                    classList={{ empty: pub().roadsLeft === 0 }}
+                    title={t(`剩余可修道路棋子：${pub().roadsLeft} / 15`, `Roads left: ${pub().roadsLeft} / 15`)}
+                  >
+                    {t('路', 'Rd')} <b>{pub().roadsLeft}</b>
+                  </span>
+                  <span
+                    class="reserve-chip"
+                    classList={{ empty: pub().settlementsLeft === 0 }}
+                    title={t(
+                      `剩余可建村庄棋子：${pub().settlementsLeft} / 5（升级城市后会归还村庄棋子）`,
+                      `Settlements left: ${pub().settlementsLeft} / 5 (upgrading to a City returns the Settlement piece)`,
+                    )}
+                  >
+                    {t('村', 'St')} <b>{pub().settlementsLeft}</b>
+                  </span>
+                  <span
+                    class="reserve-chip"
+                    classList={{ empty: pub().citiesLeft === 0 }}
+                    title={t(`剩余可升城市棋子：${pub().citiesLeft} / 4`, `Cities left: ${pub().citiesLeft} / 4`)}
+                  >
+                    {t('城', 'Ct')} <b>{pub().citiesLeft}</b>
+                  </span>
+                  <Show when={g.seafaring}>
+                    <span
+                      class="reserve-chip"
+                      classList={{ empty: pub().shipsLeft === 0 }}
+                      title={t(`剩余可造帆船棋子：${pub().shipsLeft} / 15`, `Ships left: ${pub().shipsLeft} / 15`)}
+                    >
+                      {t('船', 'Sh')} <b>{pub().shipsLeft}</b>
+                    </span>
+                  </Show>
+                  <Show when={g.caravans}>
+                    <span
+                      class="reserve-chip"
+                      classList={{ empty: pub().bridgesLeft === 0 }}
+                      title={t(`剩余可架石桥棋子：${pub().bridgesLeft} / 3`, `Bridges left: ${pub().bridgesLeft} / 3`)}
+                    >
+                      {t('桥', 'Br')} <b>{pub().bridgesLeft}</b>
+                    </span>
+                  </Show>
+                </div>
+              )}
+            </Show>
+
             <div class="devcards" aria-label="发展卡">
               <For each={DEV_CARDS.filter((c) => m().devCards[DEV_CARDS.indexOf(c)] + m().newDevCards[DEV_CARDS.indexOf(c)] > 0)}>
                 {(card) => {
@@ -874,17 +923,18 @@ export function ThemeToggle(props: { renderer?: BoardRenderer; class?: string })
   );
 }
 
-export const BACKDROP_CYCLE: BoardBackdrop[] = ['walnut', 'chart', 'horizon'];
+export const BACKDROP_CYCLE: BoardBackdrop[] = ['walnut', 'chart', 'archipelago', 'horizon'];
 export const BACKDROP_LABEL: Record<BoardBackdrop, { zh: string; en: string }> = {
   walnut: { zh: '桌案', en: 'Desk' },
   chart: { zh: '海图', en: 'Chart' },
+  archipelago: { zh: '群岛', en: 'Isles' },
   horizon: { zh: '远海', en: 'Ocean' },
 };
 
 function initialBackdrop(): BoardBackdrop {
   try {
     const v = localStorage.getItem('isle.backdrop');
-    if (v === 'walnut' || v === 'chart' || v === 'horizon') return v;
+    if (v === 'walnut' || v === 'chart' || v === 'archipelago' || v === 'horizon') return v;
   } catch {
     // ignore blocked storage
   }
@@ -904,7 +954,7 @@ export function applyBoardBackdrop(next: BoardBackdrop, renderer?: BoardRenderer
   renderer?.setBackdrop(next);
 }
 
-/** Cycles the 3D outer environment between Royal Walnut Desk, Portolan Chart, and Horizon Ocean. */
+/** Cycles the 3D outer environment between Walnut Desk, Portolan Chart, Living Archipelago, and Horizon Ocean. */
 export function BackdropToggle(props: { renderer?: BoardRenderer; class?: string }) {
   const cycle = () => {
     const next = BACKDROP_CYCLE[(BACKDROP_CYCLE.indexOf(boardBackdropSignal()) + 1) % BACKDROP_CYCLE.length];
@@ -915,8 +965,8 @@ export function BackdropToggle(props: { renderer?: BoardRenderer; class?: string
       type="button"
       class={props.class ?? 'ghost'}
       title={t(
-        '切换 3D 棋盘背景场景（胡桃木星图桌案 / 古羊皮航海图 / 蔚蓝远海）',
-        'Switch 3D board backdrop (Walnut Astrolabe Desk / Portolan Chart / Horizon Ocean)',
+        '切换 3D 外围场景（胡桃桌案+实体桌游件 / 航海古图 / 生态群岛远景 / 极简远海）',
+        'Switch 3D outer scene (Walnut Tabletop / Portolan Chart / Living Archipelago / Horizon Ocean)',
       )}
       onClick={cycle}
     >

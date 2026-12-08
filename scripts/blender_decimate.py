@@ -838,25 +838,25 @@ def pasture_meadow_z(x, y):
 
 
 PASTURE_SHEEP_SPECS = [
-    # (deg_a, deg_b, r_a, r_b, scale_s, phase_off, strides, hop_h)
-    (-112.0,  -64.0, 0.522, 0.515, 1.06, 0.00, 4, 0.021),
-    (-170.0, -126.0, 0.515, 0.525, 1.00, 0.21, 4, 0.017),
-    (-146.0,  -82.0, 0.362, 0.370, 0.80, 0.43, 5, 0.030),
-    ( -46.0,   -8.0, 0.485, 0.495, 0.98, 0.63, 4, 0.019),
-    (  53.0,   84.0, 0.418, 0.440, 1.02, 0.82, 3, 0.019),
+    # (deg_a, deg_b, r_a, r_b, scale_s, phase_off, strides, hop_h, bound_mix)
+    (-112.0,  -64.0, 0.522, 0.515, 1.06, 0.00, 4, 0.022, 0.84),
+    (-170.0, -126.0, 0.515, 0.525, 1.00, 0.21, 4, 0.018, 0.45),
+    (-146.0,  -82.0, 0.362, 0.370, 0.80, 0.43, 5, 0.030, 0.95),
+    ( -46.0,   -8.0, 0.485, 0.495, 0.98, 0.63, 4, 0.020, 0.68),
+    (  53.0,   84.0, 0.418, 0.440, 1.02, 0.82, 3, 0.020, 0.74),
 ]
 
 
 def build_pasture_sheep_arcs_metadata():
     """Pre-samples meadow height along each of the 5 sheep arcs for zero-float hoof tracking in Three.js."""
     arcs = []
-    for deg_a, deg_b, r_a, r_b, sc, ph, strides, hop_h in PASTURE_SHEEP_SPECS:
+    for deg_a, deg_b, r_a, r_b, sc, ph, strides, hop_h, bmix in PASTURE_SHEEP_SPECS:
         zs = []
         for si in range(5):
             u = si / 4.0
             ang = math.radians(deg_a + (deg_b - deg_a) * u)
             rr = r_a + (r_b - r_a) * u
-            zs.append(round(pasture_meadow_z(rr * math.cos(ang), rr * math.sin(ang)) - 0.002, 5))
+            zs.append(round(pasture_meadow_z(rr * math.cos(ang), rr * math.sin(ang)), 5))
         arcs.append({
             "degA": deg_a,
             "degB": deg_b,
@@ -866,6 +866,7 @@ def build_pasture_sheep_arcs_metadata():
             "phase": ph,
             "strides": strides,
             "hop": hop_h,
+            "boundMix": bmix,
             "heights": zs,
         })
     return arcs
@@ -1868,7 +1869,7 @@ def process_pack(pack_name, assets, kit_glb_path, out_glb_path):
                 ]
 
         if name == "Tile_Pasture":
-            sheep_ref = bpy.data.objects.get("Pasture_Sheep_1_Body") or bpy.data.objects.get("Pasture_Sheep_0_Body")
+            sheep_ref = bpy.data.objects.get("Pasture_Sheep_0_Body") or bpy.data.objects.get("Pasture_Sheep_1_Body")
             if sheep_ref is not None:
                 sheep_inv_mat = sheep_ref.matrix_world.inverted()
 
@@ -2044,7 +2045,7 @@ def process_pack(pack_name, assets, kit_glb_path, out_glb_path):
                         beacon_pivot_bl = o.matrix_world.to_translation().copy()
                     continue
             if name == "Tile_Pasture" and oname.startswith("Pasture_Sheep_"):
-                if sheep_inv_mat is not None and oname.startswith("Pasture_Sheep_1_"):
+                if sheep_inv_mat is not None and oname.startswith("Pasture_Sheep_0_"):
                     sheep_meshes.append(o)
                 continue
             if name == "Tile_Mountains" and cart_mid_bl is not None and (
@@ -2199,7 +2200,7 @@ def process_pack(pack_name, assets, kit_glb_path, out_glb_path):
         if skiff_counts:
             sub_budget += min(460, sum(skiff_counts.values()))
         if sheep_counts:
-            sub_budget += min(480, sum(sheep_counts.values()))
+            sub_budget += min(680, sum(sheep_counts.values()))
         if cart_counts:
             sub_budget += min(480, sum(cart_counts.values()))
         if fish_gold_counts:
@@ -2271,7 +2272,7 @@ def process_pack(pack_name, assets, kit_glb_path, out_glb_path):
         beacon_baked = bake_group(beacon_slices, beacon_counts, 280) if beacon_counts else None
         beam_baked = bake_group(beam_slices, beam_counts, 420) if beam_counts else None
         skiff_baked = bake_group(skiff_slices, skiff_counts, 460) if skiff_counts else None
-        sheep_baked = bake_group(sheep_slices, sheep_counts, 480, z_b=(0.0, 0.14), fd=True) if sheep_counts else None
+        sheep_baked = bake_group(sheep_slices, sheep_counts, 680, z_b=(0.0, 0.14), fd=True) if sheep_counts else None
         cart_baked = bake_group(cart_slices, cart_counts, 480) if cart_counts else None
         fish_gold_baked = bake_group(fish_gold_slices, fish_gold_counts, 520, z_b=(-0.05, 0.05), fd=True) if fish_gold_counts else None
         fish_silver_baked = bake_group(fish_silver_slices, fish_silver_counts, 520, z_b=(-0.05, 0.05), fd=True) if fish_silver_counts else None
