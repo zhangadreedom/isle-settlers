@@ -776,6 +776,9 @@ export function Lobby(props: {
                   {currentScenarioSpec().icon} {SCENARIO_SHORT[scenario()]}
                 </span>
                 <span class="badge">{players()}{t('人', 'P')}</span>
+                <Show when={customVp() !== null}>
+                  <span class="badge">{customVp()}{t('分胜', ' VP')}</span>
+                </Show>
                 <span class="badge">{ranked() ? t('排位', 'Ranked') : t('休闲', 'Casual')}</span>
                 <Show when={!isPublic()}>
                   <span class="badge">{t('私密', 'Private')}</span>
@@ -849,6 +852,21 @@ export function Lobby(props: {
                       {t('私密邀请', 'Private')}
                     </button>
                   </div>
+                </div>
+              </div>
+              <div class="field">
+                <span>{t('胜利分', 'Target VP')}</span>
+                <div class="seg small">
+                  <button type="button" classList={{ on: customVp() === null }} onClick={() => setCustomVp(null)}>
+                    {t('默认', 'Default')}
+                  </button>
+                  <For each={[8, 10, 12, 13, 15]}>
+                    {(vp) => (
+                      <button type="button" classList={{ on: customVp() === vp }} onClick={() => setCustomVp(vp)}>
+                        {vp} {t('分', 'VP')}
+                      </button>
+                    )}
+                  </For>
                 </div>
               </div>
               <div class="field">

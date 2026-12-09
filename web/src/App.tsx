@@ -34,7 +34,7 @@ import { createLocalSource, createOnlineSource, createReplaySource, replayUrl, t
 import { EMBEDDED, NO_SERVER } from './embed';
 import { errorText } from './game/text';
 import { saveLocalReplay } from './game/replay-history';
-import { t } from './i18n';
+import { scenarioShort, t } from './i18n';
 import type { DevCard, HouseRules, ReplayRecord, Scenario } from './generated/proto';
 import { account, initAccounts } from './net/account';
 import { createConnection, savedName, savedToken, type Connection } from './net/connection';
@@ -313,7 +313,21 @@ export default function App() {
         const info = previewCustomMap(conn()?.room()?.seats.length ?? players, conn()?.room()?.scenario ?? scenario, code);
         r.setBoard(boardData(info), topology(info.layout));
         const desert = info.terrain.indexOf('Desert');
-        r.setPieces({ buildings: [], roads: [], robber: desert >= 0 ? desert : 0 }, false);
+        const sea = info.terrain.indexOf('Sea');
+        const activeScen = conn()?.room()?.scenario ?? scenario;
+        const isCit = activeScen === 'Citadels';
+        const hasSea = info.layout !== 'Base' && info.layout !== 'Extended';
+        r.setPieces(
+          {
+            buildings: [],
+            roads: [],
+            robber: desert >= 0 ? desert : 0,
+            pirate: hasSea && sea >= 0 ? sea : null,
+            barbarianPos: isCit ? 0 : null,
+            barbarianSteps: isCit ? 7 : undefined,
+          },
+          false,
+        );
         return;
       } catch {
         // Fall back to procedural preview if custom map is for another layout.
@@ -322,7 +336,17 @@ export default function App() {
     const m = new Match(players, seed, null, 'greedy', scenario);
     r.setBoard(boardData(m.board), topology(m.board.layout));
     const v = m.view();
-    r.setPieces({ buildings: v.buildings, roads: v.roads, robber: v.robber }, false);
+    r.setPieces(
+      {
+        buildings: v.buildings,
+        roads: v.roads,
+        robber: v.robber,
+        pirate: v.pirate,
+        barbarianPos: v.citadels?.barbarianPos ?? null,
+        barbarianSteps: v.citadels?.barbarianSteps,
+      },
+      false,
+    );
     m.free();
   });
 
@@ -601,6 +625,18 @@ export default function App() {
               <button class="ghost" onClick={() => leave()}>
                 ← {t('大厅', 'Lobby')}
               </button>
+              <span
+                class="room-tag mode-tag"
+                title={t(
+                  '本局获胜目标分数（只能在自己的主回合获胜）',
+                  'Victory point target to win (can only win on your own main turn)',
+                )}
+              >
+                🏆 {scenarioShort(g().config.scenario)} ·{' '}
+                {g().config.victoryPoints +
+                  (g().fishermen && g().me !== null && g().view().oldBootOwner === g().me ? 1 : 0)}
+                {t('分胜', ' VP')}
+              </span>
               <Show when={conn()}>
                 {(c) => <span class="room-tag muted">{t('房间', 'Room')} {c().roomId()}</span>}
               </Show>
@@ -609,7 +645,11 @@ export default function App() {
               </Show>
               <Show when={g().turnSecondsLeft()}>
                 {(secs) => (
-                  <span class="turn-timer" classList={{ urgent: secs() <= 10 }} title="每步倒计时，超时将由 AI 代打一步">
+                  <span
+                    class="turn-timer"
+                    classList={{ urgent: secs() <= 10 }}
+                    title={t('每步倒计时，超时将由 AI 代打一步', 'Turn timer — AI acts once if time expires')}
+                  >
                     ⏱ {secs()}s
                   </span>
                 )}
@@ -632,7 +672,11 @@ export default function App() {
                 }}
                 aria-expanded={logOpen()}
               >
-                {logOpen() ? '收起记录' : g().online ? '记录 · 聊天' : '记录'}
+                {logOpen()
+                  ? t('收起记录', 'Hide Log')
+                  : g().online
+                    ? t('记录 · 聊天', 'Log · Chat')
+                    : t('记录', 'Log')}
                 <Show when={!logOpen() && g().unreadChat() > 0}>
                   <span class="unread-badge">{g().unreadChat()}</span>
                 </Show>

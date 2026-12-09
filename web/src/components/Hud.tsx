@@ -1,27 +1,30 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { isMuted, onMuteChange, toggleMute } from '../audio/sound';
 import type { BoardBackdrop, BoardRenderer, BoardTheme } from '../board/BoardRenderer';
-import { t } from '../i18n';
+import {
+  commodityLabel,
+  commodityShortLabel,
+  resourceLabel,
+  resourceShortLabel,
+  t,
+  terrainLabel,
+} from '../i18n';
 import { Verified } from './Account';
 import type { BuildMode, Game } from '../game/controller';
 import { EMBEDDED } from '../embed';
 import type { ReplayControls } from '../game/source';
 import {
-  BOT_LEVEL_NAME,
+  botLevelText,
   CITY_TRACKS,
   COMMODITIES,
   COMMODITY_CSS,
-  COMMODITY_SHORT,
   COSTS,
   DEV_CARDS,
-  DEV_HELP,
-  DEV_NAME,
+  devHelpText,
+  devNameText,
   RESOURCES,
   RESOURCE_CSS,
-  RESOURCE_NAME,
-  RESOURCE_SHORT,
-  TERRAIN_NAME,
-  TRACK_NAME,
+  trackText,
 } from '../game/text';
 import type { DevCard } from '../generated/proto';
 import { CommIcon, Die, ResIcon, SeatDot, SetView } from './bits';
@@ -43,6 +46,63 @@ export function PlayerList(props: { game: Game }) {
   };
   const metrosOf = (seat: number) =>
     CITY_TRACKS.filter((_, i) => g.view().citadels?.metropolisOwners[i] === seat);
+  const camelVertices = createMemo(() => {
+    const set = new Set<number>();
+    if (!g.caravans) return set;
+    for (const e of g.view().camels) {
+      const va = g.topology.edgeVertices[2 * e];
+      const vb = g.topology.edgeVertices[2 * e + 1];
+      if (va !== undefined) set.add(va);
+      if (vb !== undefined) set.add(vb);
+    }
+    return set;
+  });
+  const camelBonusOf = (seat: number) => {
+    if (!g.caravans) return 0;
+    const cv = camelVertices();
+    if (cv.size === 0) return 0;
+    let bonus = 0;
+    const buildings = g.view().buildings;
+    for (const v of cv) {
+      const b = buildings[v];
+      if (b !== undefined && b !== 255 && (b & 0x7f) === seat) bonus++;
+    }
+    return bonus;
+  };
+  const seatTargetVp = (seat: number) =>
+    g.config.victoryPoints + (g.fishermen && g.view().oldBootOwner === seat ? 1 : 0);
+  const myHiddenVp = () => {
+    const m = g.view().me;
+    return m ? (m.devCards[1] ?? 0) + (m.newDevCards[1] ?? 0) : 0;
+  };
+  const vpBreakdownTitle = (p: import('../generated/proto').PlayerPublic, isMe: boolean, totalPts: number) => {
+    const parts: string[] = [];
+    const sCnt = 5 - p.settlementsLeft;
+    const cCnt = 4 - p.citiesLeft;
+    if (sCnt > 0) parts.push(t(`村庄 ${sCnt}×1`, `Settlements ${sCnt}×1`));
+    if (cCnt > 0) parts.push(t(`城市 ${cCnt}×2`, `Cities ${cCnt}×2`));
+    if (g.view().longestRoadOwner === p.seat) parts.push(t(g.seafaring ? '最长商路 +2' : '最长道路 +2', 'Longest Route +2'));
+    if (g.view().largestArmyOwner === p.seat) parts.push(t('最大骑士 +2', 'Largest Army +2'));
+    const isl = islandCount(p.islands);
+    if (isl > 0) parts.push(t(`新岛开拓 +${2 * isl}`, `New Islands +${2 * isl}`));
+    const metros = metrosOf(p.seat).length;
+    if (metros > 0) parts.push(t(`大都会 +${2 * metros}`, `Metropolis +${2 * metros}`));
+    if (p.defenderPoints > 0) parts.push(t(`卫城勋章 +${p.defenderPoints}`, `Defender +${p.defenderPoints}`));
+    const camel = camelBonusOf(p.seat);
+    if (camel > 0) parts.push(t(`驼道途经 +${camel}`, `Caravan +${camel}`));
+    if (g.view().wealthiestOwner === p.seat) parts.push(t('富甲一方 +2', 'Wealthiest +2'));
+    if (g.caravans && g.view().wealthiestOwner !== null && p.coins === 0) parts.push(t('赤贫 −1', 'Poverty −1'));
+    if (g.explorers) {
+      const mSteps = p.explorerMissions.reduce((a, b) => a + b, 0);
+      if (mSteps > 0) parts.push(t(`远洋任务 +${mSteps}`, `Missions +${mSteps}`));
+      const crowns = g.view().explorerChampions.filter((c) => c === p.seat).length;
+      if (crowns > 0) parts.push(t(`任务王冠 +${crowns}`, `Crowns +${crowns}`));
+    }
+    if (isMe && myHiddenVp() > 0) parts.push(t(`隐藏胜利点卡 +${myHiddenVp()}`, `Hidden VP Cards +${myHiddenVp()}`));
+    const target = seatTargetVp(p.seat);
+    const detail = parts.length > 0 ? `（${parts.join('，')}）` : '';
+    return t(`当前 ${totalPts} 分 / 目标 ${target} 分获胜${detail}`, `${totalPts} / ${target} VP to win${detail}`);
+  };
 
   return (
     <aside class="panel players-panel" classList={{ many: g.view().players.length > 4 }} data-inset>
@@ -70,7 +130,7 @@ export function PlayerList(props: { game: Game }) {
                   <Verified />
                 </Show>
                 <Show when={g.replay && g.seat(p.seat).bot}>
-                  <span class="presence bot" title={`${BOT_LEVEL_NAME[g.replay!.players[p.seat]?.bot ?? 'Normal']} AI`}>
+                  <span class="presence bot" title={`${botLevelText(g.replay!.players[p.seat]?.bot ?? 'Normal')} AI`}>
                     AI
                   </span>
                 </Show>
@@ -79,51 +139,84 @@ export function PlayerList(props: { game: Game }) {
                     <span class="presence bot">AI</span>
                   </Show>
                   <Show when={!g.seat(p.seat).bot && g.seat(p.seat).autopilot}>
-                    <span class="presence auto" title="掉线期间由 AI 代打">托管</span>
+                    <span class="presence auto" title={t('掉线期间由 AI 代打', 'Disconnected — AI Autopilot')}>
+                      {t('托管', 'Auto')}
+                    </span>
                   </Show>
                   <Show when={!g.seat(p.seat).bot && !g.seat(p.seat).connected && !g.seat(p.seat).autopilot}>
-                    <span class="presence off" title="连接已断开">离线</span>
+                    <span class="presence off" title={t('连接已断开', 'Disconnected')}>
+                      {t('离线', 'Off')}
+                    </span>
                   </Show>
                 </Show>
                 <Show when={g.thinking() === p.seat}>
-                  <span class="thinking" aria-label="思考中">
+                  <span class="thinking" aria-label={t('思考中', 'Thinking')}>
                     <i />
                     <i />
                     <i />
                   </span>
                 </Show>
-                <span class="vp" title="分数">
+                <span class="vp" title={vpBreakdownTitle(p, isMe(), points())}>
                   {points()}
-                  <small> 分</small>
+                  <small>
+                    /{seatTargetVp(p.seat)}
+                    {t('分', 'VP')}
+                  </small>
                 </span>
               </div>
               <div class="seat-stats muted">
-                <span title="基础资源手牌">牌 {p.resourceCount}</span>
+                <span title={t('基础资源手牌', 'Resource hand cards')}>
+                  {t('牌', 'Res')} {p.resourceCount}
+                </span>
                 <Show when={g.citadels}>
-                  <span title="商品手牌（纸/布/币）">货 {p.commodityCount}</span>
+                  <span title={t('商品手牌（纸/布/币）', 'Commodities (Paper/Cloth/Coin)')}>
+                    {t('货', 'Com')} {p.commodityCount}
+                  </span>
                 </Show>
-                <span title="发展卡">卡 {p.devCardCount}</span>
+                <span title={t('未打出的发展卡（含暗分卡）', 'Unplayed Development Cards')}>
+                  {t('卡', 'Dev')} {p.devCardCount}
+                </span>
                 <Show when={!g.citadels}>
-                  <span title="已出骑士">骑 {p.playedDevCards[0]}</span>
+                  <span title={t('已出骑士数（≥3 争最大骑士 +2 分）', 'Knights played (3+ for Largest Army)')}>
+                    {t('骑', 'Kni')} {p.playedDevCards[0]}
+                  </span>
                 </Show>
                 <Show when={g.citadels}>
-                  <span title="已激活铁卫战力">卫 {activeStrength(p.seat)}</span>
-                  <span title="商贸/军政/学术等级">科 {p.cityProgress.join('/')}</span>
+                  <span title={t('已激活铁卫总战力', 'Active Knight strength')}>
+                    {t('卫', 'Def')} {activeStrength(p.seat)}
+                  </span>
+                  <span title={t('商贸/军政/学术等级', 'Trade / Politics / Science levels')}>
+                    {t('科', 'Tech')} {p.cityProgress.join('/')}
+                  </span>
                 </Show>
                 <Show when={g.fishermen}>
-                  <span title="海鱼筹码（上限 7 条，可在鱼市兑换奇策）">鱼 {p.fishCount}</span>
+                  <span title={t('海鱼筹码（上限 7 条，可在鱼市兑换奇策）', 'Fish tokens (max 7)')}>
+                    {t('鱼', 'Fish')} {p.fishCount}
+                  </span>
                 </Show>
                 <Show when={g.caravans}>
-                  <span title="黄金河金币（满 2 枚可兑资源，≥4 枚争富甲一方 +2 分）">币 {p.coins}</span>
-                  <span title={`跨河石拱桥（还能造 ${p.bridgesLeft} 座）`}>桥 {3 - p.bridgesLeft}</span>
+                  <span title={t('黄金河金币（满 2 枚可兑资源，≥4 枚争富甲一方 +2 分）', 'Gold coins (2 -> 1 resource; >=4 races Wealthiest +2 VP)')}>
+                    {t('币', 'Gold')} {p.coins}
+                  </span>
+                  <span title={t(`跨河石拱桥（还能造 ${p.bridgesLeft} 座）`, `Bridges built (${p.bridgesLeft} left)`)}>
+                    {t('桥', 'Br')} {3 - p.bridgesLeft}
+                  </span>
                 </Show>
                 <Show when={g.explorers}>
-                  <span title="轮空与任务金币（每 2 枚可向银行购任意资源）">币 {p.coins}</span>
-                  <span title="三系远洋任务进度：海盗 / 渔运 / 香料（每阶 +1 分）">任 {p.explorerMissions.join('/')}</span>
+                  <span title={t('轮空与任务金币（每 2 枚可向银行购任意资源）', 'Gold coins (2 -> 1 resource)')}>
+                    {t('币', 'Gold')} {p.coins}
+                  </span>
+                  <span title={t('三系远洋任务进度：海盗 / 渔运 / 香料（每阶 +1 分）', 'Mission tracks: Lair / Shoal / Spice (+1 VP/step)')}>
+                    {t('任', 'Mis')} {p.explorerMissions.join('/')}
+                  </span>
                 </Show>
-                <span title={g.seafaring ? '最长连续商路（道路和船）' : '最长连续道路'}>路 {p.longestRoad}</span>
+                <span title={g.seafaring ? t('最长连续商路（道路和船）', 'Longest Trade Route') : t('最长连续道路', 'Longest Road')}>
+                  {t('路', 'Rd')} {p.longestRoad}
+                </span>
                 <Show when={g.seafaring}>
-                  <span title={`海上的船（还能造 ${p.shipsLeft} 艘）`}>船 {15 - p.shipsLeft}</span>
+                  <span title={t(`海上的船（还能造 ${p.shipsLeft} 艘）`, `Ships on board (${p.shipsLeft} left)`)}>
+                    {t('船', 'Sh')} {15 - p.shipsLeft}
+                  </span>
                 </Show>
               </div>
               <Show
@@ -134,51 +227,73 @@ export function PlayerList(props: { game: Game }) {
                   p.defenderPoints > 0 ||
                   metrosOf(p.seat).length > 0 ||
                   g.view().oldBootOwner === p.seat ||
+                  (g.caravans && camelBonusOf(p.seat) > 0) ||
                   g.view().wealthiestOwner === p.seat ||
                   (g.caravans && g.view().wealthiestOwner !== null && p.coins === 0) ||
-                  (g.explorers && g.view().explorerChampions.includes(p.seat))
+                  (g.explorers && g.view().explorerChampions.includes(p.seat)) ||
+                  (isMe() && myHiddenVp() > 0)
                 }
               >
                 <div class="badges">
+                  <Show when={isMe() && myHiddenVp() > 0}>
+                    <span class="badge" title={t('仅自己可见的发展卡胜利点（无需打出，直接计分）', 'Hidden VP dev cards (count immediately without playing)')}>
+                      {t('暗分卡', 'VP Card')} +{myHiddenVp()}
+                    </span>
+                  </Show>
                   <Show when={g.view().longestRoadOwner === p.seat}>
-                    <span class="badge">{g.seafaring ? '最长商路' : '最长道路'} +2</span>
+                    <span class="badge">{g.seafaring ? t('最长商路', 'Longest Route') : t('最长道路', 'Longest Road')} +2</span>
                   </Show>
                   <Show when={g.view().largestArmyOwner === p.seat}>
-                    <span class="badge">最大骑士 +2</span>
+                    <span class="badge">{t('最大骑士', 'Largest Army')} +2</span>
                   </Show>
                   <Show when={islandCount(p.islands) > 0}>
-                    <span class="badge" title="首次在新岛屿建村庄的奖励">新岛 +{2 * islandCount(p.islands)}</span>
+                    <span class="badge" title={t('首次在新岛屿建村庄的奖励', 'Bonus for first settlement on each new island')}>
+                      {t('新岛', 'Islands')} +{2 * islandCount(p.islands)}
+                    </span>
                   </Show>
                   <For each={metrosOf(p.seat)}>
-                    {(t) => (
-                      <span class="badge" title={`${TRACK_NAME[t]}大都会（免疫黑帆舰队）`}>
-                        {TRACK_NAME[t]}都 +2
+                    {(tr) => (
+                      <span class="badge" title={t(`${trackText(tr)}大都会（免疫黑帆舰队）`, `${trackText(tr)} Metropolis (raid-immune)`)}>
+                        {t(`${trackText(tr)}都`, `${trackText(tr)} Metro`)} +2
                       </span>
                     )}
                   </For>
                   <Show when={p.defenderPoints > 0}>
-                    <span class="badge" title="击退黑帆舰队独得首功">卫城 +{p.defenderPoints}</span>
+                    <span class="badge" title={t('击退黑帆舰队独得首功', 'Sole top defender against Black Sail raiders')}>
+                      {t('卫城', 'Defender')} +{p.defenderPoints}
+                    </span>
                   </Show>
                   <Show when={g.view().oldBootOwner === p.seat}>
-                    <span class="badge boot-badge" title="破旧皮靴：获胜目标 +1 分，可在鱼市转送给分不低于你的玩家">
-                      皮靴（需+1分）
+                    <span class="badge boot-badge" title={t('破旧皮靴：获胜目标 +1 分，可在鱼市转送给分不低于你的玩家', 'Old Boot: +1 VP needed to win; passable in Fish Market to a player with >= your public VP')}>
+                      {t('皮靴（需+1分）', 'Old Boot (+1 VP req)')}
+                    </span>
+                  </Show>
+                  <Show when={g.caravans && camelBonusOf(p.seat) > 0}>
+                    <span class="badge" title={t('毗邻骆驼商队的每座村庄或城市额外 +1 分', '+1 VP for each settlement or city adjacent to a camel caravan')}>
+                      {t('驼道', 'Caravan')} +{camelBonusOf(p.seat)}
                     </span>
                   </Show>
                   <Show when={g.view().wealthiestOwner === p.seat}>
-                    <span class="badge" title="全场金币最多（≥4 币），奖励 +2 分">
-                      富甲一方 +2
+                    <span class="badge" title={t('全场金币最多（≥4 币），奖励 +2 分', 'Most Gold coins (>=4), +2 VP')}>
+                      {t('富甲一方 +2', 'Wealthiest +2')}
                     </span>
                   </Show>
                   <Show when={g.caravans && g.view().wealthiestOwner !== null && p.coins === 0}>
-                    <span class="badge boot-badge" title="已有首富产生，身无分文（0 币）扣 1 分">
-                      赤贫 −1
+                    <span class="badge boot-badge" title={t('已有首富产生，身无分文（0 币）扣 1 分', 'Wealthiest claimed — holding 0 Gold deducts 1 VP')}>
+                      {t('赤贫 −1', 'Poverty −1')}
                     </span>
                   </Show>
                   <Show when={g.explorers}>
-                    <For each={['海盗王冠', '渔运王冠', '香料王冠']}>
-                      {(title, idx) => (
+                    <For
+                      each={[
+                        { zh: '海盗王冠', en: 'Pirate Crown' },
+                        { zh: '渔运王冠', en: 'Fishery Crown' },
+                        { zh: '香料王冠', en: 'Spice Crown' },
+                      ]}
+                    >
+                      {(item, idx) => (
                         <Show when={g.view().explorerChampions[idx()] === p.seat}>
-                          <span class="badge">{title} +1</span>
+                          <span class="badge">{t(item.zh, item.en)} +1</span>
                         </Show>
                       )}
                     </For>
@@ -194,22 +309,27 @@ export function PlayerList(props: { game: Game }) {
           <div
             class="barbarian-bar"
             classList={{ danger: totalDefense() < totalVulnCities() }}
-            title="每次掷骰 50% 前进 1 格；满 7 格攻城，比较全岛激活铁卫战力与非大都会城市总数"
+            title={t(
+              '每次掷骰 50% 前进 1 格；满 7 格攻城，比较全岛激活铁卫战力与非大都会城市总数',
+              '50% advance per roll; raids at 7/7 comparing total active Knight strength vs non-Metropolis cities',
+            )}
           >
-            <span>黑帆 {cit().barbarianPos}/{cit().barbarianSteps}</span>
+            <span>
+              {t('黑帆', 'Raiders')} {cit().barbarianPos}/{cit().barbarianSteps}
+            </span>
             <span class="barbarian-steps">
               <For each={[...Array(cit().barbarianSteps).keys()]}>
                 {(i) => <i classList={{ on: i < cit().barbarianPos, danger: cit().barbarianPos >= cit().barbarianSteps - 1 && i < cit().barbarianPos }} />}
               </For>
             </span>
             <span class="muted">
-              铁卫 {totalDefense()} / 城池 {totalVulnCities()}
+              {t('铁卫', 'Def')} {totalDefense()} / {t('城池', 'Cities')} {totalVulnCities()}
             </span>
           </div>
         )}
       </Show>
       <div class="bank muted">
-        <span>银行</span>
+        <span>{t('银行', 'Bank')}</span>
         <For each={RESOURCES}>
           {(_, i) => (
             <span class="bank-item">
@@ -230,10 +350,12 @@ export function PlayerList(props: { game: Game }) {
             </For>
           )}
         </Show>
-        <span class="bank-item">发展卡 {g.view().devDeckLen}</span>
+        <span class="bank-item">
+          {t('发展卡', 'Dev')} {g.view().devDeckLen}
+        </span>
         <Show when={g.view().diceDeckLeft !== null}>
-          <span class="bank-item" title="均衡点数牌组剩余张数（剩 5 张时重洗）">
-            点数牌 {g.view().diceDeckLeft}
+          <span class="bank-item" title={t('均衡点数牌组剩余张数（剩 5 张时重洗）', 'Cards left in 36-card dice deck (reshuffles at 5)')}>
+            {t('点数牌', 'Deck')} {g.view().diceDeckLeft}
           </span>
         </Show>
       </div>
@@ -268,8 +390,8 @@ export function GameLog(props: { game: Game; open: boolean; onToggle: () => void
   return (
     <section class="panel log" classList={{ collapsed: !open() }} data-inset={window.innerWidth > 720 ? '' : undefined}>
       <header>
-        <h3>对局记录</h3>
-        <button class="icon" onClick={() => setOpen(!open())} aria-label={open() ? '收起' : '展开'}>
+        <h3>{t('对局记录', 'Game Log')}</h3>
+        <button class="icon" onClick={() => setOpen(!open())} aria-label={open() ? t('收起', 'Collapse') : t('展开', 'Expand')}>
           {open() ? '−' : '+'}
         </button>
       </header>
@@ -279,7 +401,7 @@ export function GameLog(props: { game: Game; open: boolean; onToggle: () => void
             <li classList={{ chat: !!e.chat }}>
               {e.seat !== null ? <SeatDot seat={e.seat} /> : <span class="dot blank" />}
               <span>
-                {e.chat ? <b>{e.chat.name}：</b> : null}
+                {e.chat ? <b>{e.chat.name}{t('：', ': ')}</b> : null}
                 {e.text}
               </span>
             </li>
@@ -301,11 +423,11 @@ export function GameLog(props: { game: Game; open: boolean; onToggle: () => void
               <input
                 value={text()}
                 maxLength={200}
-                placeholder="聊天，比如谈谈交易条件…"
+                placeholder={t('聊天，比如谈谈交易条件…', 'Chat or negotiate trades…')}
                 onInput={(e) => setText(e.currentTarget.value)}
-                aria-label="聊天消息"
+                aria-label={t('聊天消息', 'Chat message')}
               />
-              <button type="submit">发送</button>
+              <button type="submit">{t('发送', 'Send')}</button>
             </form>
           );
         }}
@@ -314,103 +436,140 @@ export function GameLog(props: { game: Game; open: boolean; onToggle: () => void
   );
 }
 
-const MODE_PROMPT: Record<Exclude<BuildMode, null>, string> = {
-  road: '选择位置建造道路（再点一次按钮取消）',
-  settlement: '选择位置建造村庄（再点一次按钮取消）',
-  city: '选择位置建造城市（再点一次按钮取消）',
-  ship: '选择临海的边造船（再点一次按钮取消）',
-  move: '先点一艘可以移动的船，再点它要去的位置（再点一次按钮取消）',
-  knight: '选择道路相连的空交叉点招募初阶铁卫（再点一次取消）',
-  activate: '点选一名未激活的铁卫消耗 1 麦激活（再点一次取消）',
-  promote: '点选一名铁卫消耗 1 羊 1 矿晋升阶位（再点一次取消）',
-  knightMove: '先点一名已激活铁卫，再点调遣目标或更低阶对手铁卫（再点一次取消）',
-  chase: '先点强盗旁已激活的铁卫，再点强盗要去的地块（再点一次取消）',
-  fishRoad: '消耗 5 条海鱼：点选发光位置免费铺筑道路（再点一次取消）',
-  bridge: '消耗 2 砖 + 1 木：点选发光黄金河段架设石拱桥（立得 +2 金币）',
-  raidLair: '围剿海盗巢穴（1羊+1矿）：点选发光的海盗巢海域执行任务',
-  haulFish: '远洋渔运归港（1木+1麦）：点选发光的远洋渔场执行任务',
-  tradeSpice: '香料外岛盟约（1羊+1麦）：点选发光的香料外岛执行任务',
+const MODE_PROMPT: Record<Exclude<BuildMode, null>, { zh: string; en: string }> = {
+  road: { zh: '选择位置建造道路（再点一次按钮取消）', en: 'Click a highlighted edge to build a Road (click button again to cancel)' },
+  settlement: { zh: '选择位置建造村庄（再点一次按钮取消）', en: 'Click a highlighted intersection to build a Settlement (click again to cancel)' },
+  city: { zh: '选择位置建造城市（再点一次按钮取消）', en: 'Click one of your Settlements to upgrade to a City (click again to cancel)' },
+  ship: { zh: '选择临海的边造船（再点一次按钮取消）', en: 'Click a highlighted sea edge to build a Ship (click again to cancel)' },
+  move: { zh: '先点一艘可以移动的船，再点它要去的位置（再点一次按钮取消）', en: 'Click an open-end Ship to move, then click its destination' },
+  knight: { zh: '选择道路相连的空交叉点招募初阶铁卫（再点一次取消）', en: 'Click a connected empty intersection to recruit a Basic Knight' },
+  activate: { zh: '点选一名未激活的铁卫消耗 1 麦激活（再点一次取消）', en: 'Click an inactive Knight to activate with 1 Grain' },
+  promote: { zh: '点选一名铁卫消耗 1 羊 1 矿晋升阶位（再点一次取消）', en: 'Click a Knight to promote with 1 Wool + 1 Ore' },
+  knightMove: { zh: '先点一名已激活铁卫，再点调遣目标或更低阶对手铁卫（再点一次取消）', en: 'Click an active Knight, then click a connected target intersection' },
+  chase: { zh: '先点强盗旁已激活的铁卫，再点强盗要去的地块（再点一次取消）', en: 'Click an active Knight next to the Robber/Pirate, then pick a destination hex' },
+  fishRoad: { zh: '消耗 5 条海鱼：点选发光位置免费铺筑道路（再点一次取消）', en: 'Spend 5 Fish: click a highlighted edge to build a free Road' },
+  bridge: { zh: '消耗 2 砖 + 1 木：点选发光黄金河段架设石拱桥（立得 +2 金币）', en: 'Spend 2 Brick + 1 Wood: click a Golden River edge to build a Stone Bridge (+2 Gold)' },
+  raidLair: { zh: '围剿海盗巢穴（1羊+1矿）：点选发光的海盗巢海域执行任务', en: 'Raid Pirate Lair (1 Wool + 1 Ore): click a highlighted Pirate Lair sea hex' },
+  haulFish: { zh: '远洋渔运归港（1木+1麦）：点选发光的远洋渔场执行任务', en: 'Haul Fish Shoal (1 Wood + 1 Grain): click a highlighted Deep Shoal hex' },
+  tradeSpice: { zh: '香料外岛盟约（1羊+1麦）：点选发光的香料外岛执行任务', en: 'Spice Pact (1 Wool + 1 Grain): click a highlighted Spice Village hex' },
 };
 
 function modePrompt(g: Game): string {
   const m = g.mode();
-  if (m === 'move' && g.moveFrom() !== null) return '点这艘船要去的位置（再点一次按钮取消）';
-  if (m === 'knightMove' && g.knightFrom() !== null) return '点选铁卫要移往的目标交叉点（再点一次取消）';
-  if (m === 'chase' && g.knightFrom() !== null) return '点选要把强盗/海盗赶往的目标格（再点一次取消）';
-  return m ? MODE_PROMPT[m] : '';
+  if (m === 'move' && g.moveFrom() !== null) return t('点这艘船要去的位置（再点一次按钮取消）', 'Click the destination sea edge for this Ship');
+  if (m === 'knightMove' && g.knightFrom() !== null) return t('点选铁卫要移往的目标交叉点（再点一次取消）', 'Click the destination intersection for this Knight');
+  if (m === 'chase' && g.knightFrom() !== null) return t('点选要把强盗/海盗赶往的目标格（再点一次取消）', 'Click the hex to drive the Robber/Pirate onto');
+  return m ? t(MODE_PROMPT[m].zh, MODE_PROMPT[m].en) : '';
 }
 
 /** What the human should do now. */
 function prompt(g: Game): string {
   const v = g.view();
-  if (v.winner !== null) return `${g.name(v.winner)}获胜`;
+  if (v.winner !== null) return t(`${g.name(v.winner)}获胜`, `${g.name(v.winner)} won!`);
   if (g.replay) {
     const sub =
       v.phase.type === 'SpecialBuild'
-        ? `，${g.name(v.phase.value.builder)} 特殊建造中`
+        ? t(`，${g.name(v.phase.value.builder)} 特殊建造中`, ` · ${g.name(v.phase.value.builder)} Special Build`)
         : v.phase.type === 'PairedTurn'
-          ? `，${g.name(v.phase.value.partner)} 搭档副回合`
+          ? t(`，${g.name(v.phase.value.partner)} 搭档副回合`, ` · ${g.name(v.phase.value.partner)} Paired Turn`)
           : '';
-    return `回放 · ${g.name(v.current)}的回合${sub}`;
+    return t(`回放 · ${g.name(v.current)}的回合${sub}`, `Replay · ${g.name(v.current)}’s turn${sub}`);
   }
   if (v.phase.type === 'SpecialBuild') {
     const builder = v.phase.value.builder;
     if (builder === g.me) {
       if (g.mode()) return modePrompt(g);
-      return '特殊建造：可以建造或买发展卡（不能交易），或者跳过';
+      return t('特殊建造：可以建造或买发展卡（不能交易），或者跳过', 'Special Build: build or buy Dev Cards (no trading), or Pass');
     }
-    return `${g.name(builder)} 特殊建造中…`;
+    return t(`${g.name(builder)} 特殊建造中…`, `${g.name(builder)} is in Special Build…`);
   }
   if (v.phase.type === 'PairedTurn') {
     const partner = v.phase.value.partner;
     if (partner === g.me) {
       if (g.mode()) return modePrompt(g);
-      return '搭档副回合：可以建造、与银行/港口贸易、打发展卡，或结束副回合';
+      return t('搭档副回合：可以建造、与银行/港口贸易、打发展卡，或结束副回合', 'Paired Turn: build, trade with bank/harbors, play a Dev Card, or End Paired Turn');
     }
-    return `${g.name(partner)} 正在进行搭档副回合…`;
+    return t(`${g.name(partner)} 正在进行搭档副回合…`, `${g.name(partner)} is taking a Paired Turn…`);
   }
-  if (g.me === null) return `观战中 · ${g.name(v.current)}的回合`;
+  if (g.me === null) return t(`观战中 · ${g.name(v.current)}的回合`, `Spectating · ${g.name(v.current)}’s turn`);
   const myTurn = v.toMove === g.me || v.current === g.me;
   switch (v.phase.type) {
     case 'SetupSettlement': {
       const second = g.citadels && v.players[g.me].settlementsLeft === 4;
-      if (v.current !== g.me) return `${g.name(v.current)} 正在选择开局位置…`;
+      if (v.current !== g.me) return t(`${g.name(v.current)} 正在选择开局位置…`, `${g.name(v.current)} is placing a starting building…`);
+      const nth = v.players[g.me].settlementsLeft === 5 ? 1 : 2;
       return second
-        ? '放置你的起始城市（点击发光的交叉点，将获得周围起始资源）'
-        : `放置你的第 ${v.players[g.me].settlementsLeft === 5 ? 1 : 2} 个村庄（点击发光的交叉点）`;
+        ? t('放置你的起始城市（点击发光的交叉点，将获得周围起始资源）', 'Place your starting City (click a glowing intersection to collect starting cards)')
+        : t(`放置你的第 ${nth} 个村庄（点击发光的交叉点）`, `Place your #${nth} Settlement (click a glowing intersection)`);
     }
     case 'SetupRoad':
-      if (g.seafaring) return myTurn ? '放置一条与村庄相连的道路或船（临海的边可以造船）' : `${g.name(v.current)} 正在放置道路或船…`;
-      return myTurn ? '放置一条与村庄相连的道路' : `${g.name(v.current)} 正在放置道路…`;
+      if (g.seafaring) {
+        return myTurn
+          ? t('放置一条与村庄相连的道路或船（临海的边可以造船）', 'Place a free Road or Ship touching your building')
+          : t(`${g.name(v.current)} 正在放置道路或船…`, `${g.name(v.current)} is placing a Road or Ship…`);
+      }
+      return myTurn
+        ? t('放置一条与村庄相连的道路', 'Place a free Road touching your building')
+        : t(`${g.name(v.current)} 正在放置道路…`, `${g.name(v.current)} is placing a Road…`);
     case 'Gold': {
       const owed = v.pendingGold[g.me] ?? 0;
-      return owed > 0 ? `金矿产出：任选 ${owed} 张资源` : '等待其他玩家选择金矿资源…';
+      if (g.citadels) {
+        return owed > 0
+          ? t(`水渠特权：免费任选 ${owed} 张资源`, `Aqueduct: Pick ${owed} free resource`)
+          : t('等待其他玩家水渠选牌…', 'Waiting for Aqueduct picks…');
+      }
+      return owed > 0
+        ? t(`金矿产出：任选 ${owed} 张资源`, `Gold Field: Pick ${owed} resource(s)`)
+        : t('等待其他玩家选择金矿资源…', 'Waiting for Gold resource picks…');
     }
     case 'PreRoll':
-      return myTurn ? '掷骰子（也可以先打一张发展卡）' : `${g.name(v.current)} 的回合`;
+      return myTurn
+        ? t('掷骰子（也可以先打一张发展卡）', 'Roll Dice (or play a Dev Card first)')
+        : t(`${g.name(v.current)} 的回合`, `${g.name(v.current)}’s turn`);
     case 'Discard':
-      return v.pendingDiscard[g.me] > 0 ? `掷出 7：请弃掉 ${v.pendingDiscard[g.me]} 张牌` : '等待其他玩家弃牌…';
+      return v.pendingDiscard[g.me] > 0
+        ? t(`掷出 7：请弃掉 ${v.pendingDiscard[g.me]} 张牌`, `Rolled 7: Discard ${v.pendingDiscard[g.me]} cards`)
+        : t('等待其他玩家弃牌…', 'Waiting for other players to discard…');
     case 'MoveRobber':
-      if (g.seafaring) return myTurn ? '移动强盗（点陆地）或海盗（点海面）' : `${g.name(v.current)} 正在移动强盗或海盗…`;
-      return myTurn ? '把强盗移到另一个地块（点击发光的地块）' : `${g.name(v.current)} 正在移动强盗…`;
+      if (g.seafaring) {
+        return myTurn
+          ? t('移动强盗（点陆地）或海盗（点海面）', 'Move the Robber (click land) or Pirate (click sea)')
+          : t(`${g.name(v.current)} 正在移动强盗或海盗…`, `${g.name(v.current)} is moving the Robber/Pirate…`);
+      }
+      return myTurn
+        ? t('把强盗移到另一个地块（点击发光的地块）', 'Move the Robber to another hex (click a glowing tile)')
+        : t(`${g.name(v.current)} 正在移动强盗…`, `${g.name(v.current)} is moving the Robber…`);
     case 'RoadBuilding':
-      if (g.seafaring) return myTurn ? `免费放置道路或船（还剩 ${v.phase.value.remaining}）` : `${g.name(v.current)} 正在修路造船…`;
-      return myTurn ? `免费放置道路（还剩 ${v.phase.value.remaining} 条）` : `${g.name(v.current)} 正在修路…`;
+      if (g.seafaring) {
+        return myTurn
+          ? t(`免费放置道路或船（还剩 ${v.phase.value.remaining}）`, `Place free Road or Ship (${v.phase.value.remaining} left)`)
+          : t(`${g.name(v.current)} 正在修路造船…`, `${g.name(v.current)} is placing free routes…`);
+      }
+      if (g.caravans) {
+        return myTurn
+          ? t(`免费放置道路或石桥（还剩 ${v.phase.value.remaining}）`, `Place free Road or Stone Bridge (${v.phase.value.remaining} left)`)
+          : t(`${g.name(v.current)} 正在修路架桥…`, `${g.name(v.current)} is placing free routes…`);
+      }
+      return myTurn
+        ? t(`免费放置道路（还剩 ${v.phase.value.remaining} 条）`, `Place free Road (${v.phase.value.remaining} left)`)
+        : t(`${g.name(v.current)} 正在修路…`, `${g.name(v.current)} is placing free roads…`);
     case 'PlaceCamel':
       return myTurn
-        ? '引导骆驼商队：点击绿洲或商道末端发光边放置 1 头骆驼（穿村+1分、重合道路路长翻倍）'
-        : `${g.name(v.toMove ?? v.current)} 正在引导骆驼商队…`;
+        ? t('引导骆驼商队：点击绿洲或商道末端发光边放置 1 头骆驼（穿村+1分、重合道路路长翻倍）', 'Place Camel: click a glowing edge from the Oasis or caravan ends (+1 VP/building & 2× road count)')
+        : t(`${g.name(v.toMove ?? v.current)} 正在引导骆驼商队…`, `${g.name(v.toMove ?? v.current)} is placing a Camel…`);
     case 'Main':
-      if (!myTurn) return `${g.name(v.current)} 的回合`;
+      if (!myTurn) return t(`${g.name(v.current)} 的回合`, `${g.name(v.current)}’s turn`);
       if (v.trade) {
         const responses = v.trade.responses.slice(0, v.players.length).filter((_, i) => i !== g.me);
-        if (responses.includes('Pending')) return '等待其他玩家回应你的交易…';
-        return responses.includes('Accepted') ? '选择一位接受的玩家成交，或撤回报价' : '没有人接受，请撤回报价';
+        if (responses.includes('Pending')) return t('等待其他玩家回应你的交易…', 'Waiting for trade responses…');
+        return responses.includes('Accepted')
+          ? t('选择一位接受的玩家成交，或撤回报价', 'Confirm trade with an accepting player, or withdraw offer')
+          : t('没有人接受，请撤回报价', 'Everyone declined — withdraw your offer');
       }
       if (g.mode()) return modePrompt(g);
-      return '交易、建造、打发展卡，或结束回合';
+      return t('交易、建造、打发展卡，或结束回合', 'Trade, build, play a Dev Card, or End Turn');
     case 'GameOver':
-      return '游戏结束';
+      return t('游戏结束', 'Game Over');
   }
   return '';
 }
@@ -455,11 +614,17 @@ export function HandBar(props: {
       <Show when={me()}>
         {(m) => (
           <div class="panel handbar">
-            <div class="hand" aria-label="手牌">
+            <div class="hand" aria-label={t('手牌', 'Hand')}>
               <For each={RESOURCES}>
                 {(r, i) => (
-                  <div class="card" id={`hand-${i()}`} classList={{ empty: m().hand[i()] === 0 }} style={{ '--c': RESOURCE_CSS[i()] }}>
-                    <span class="card-name">{RESOURCE_SHORT[r]}</span>
+                  <div
+                    class="card"
+                    id={`hand-${i()}`}
+                    classList={{ empty: m().hand[i()] === 0 }}
+                    style={{ '--c': RESOURCE_CSS[i()] }}
+                    title={resourceLabel(r)}
+                  >
+                    <span class="card-name">{resourceShortLabel(r)}</span>
                     <span class="card-count">{m().hand[i()]}</span>
                   </div>
                 )}
@@ -471,9 +636,9 @@ export function HandBar(props: {
                       class="card comm-card"
                       classList={{ empty: m().commodities[i()] === 0 }}
                       style={{ '--c': COMMODITY_CSS[i()] }}
-                      title="商品卡（用于升级城邦科技与商馆交易）"
+                      title={t('商品卡（用于升级城邦科技与商馆交易）', `${commodityLabel(c)} Commodity (upgrade city tracks or trade)`)}
                     >
-                      <span class="card-name">{COMMODITY_SHORT[c]}</span>
+                      <span class="card-name">{commodityShortLabel(c)}</span>
                       <span class="card-count">{m().commodities[i()]}</span>
                     </div>
                   )}
@@ -526,11 +691,28 @@ export function HandBar(props: {
                       {t('桥', 'Br')} <b>{pub().bridgesLeft}</b>
                     </span>
                   </Show>
+                  <Show when={g.citadels}>
+                    <span
+                      class="reserve-chip"
+                      classList={{
+                        empty:
+                          pub().knightsLeft[0] === 0 &&
+                          pub().knightsLeft[1] === 0 &&
+                          pub().knightsLeft[2] === 0,
+                      }}
+                      title={t(
+                        `剩余铁卫棋子库存（初阶/精锐/重装各上限 2 名）：${pub().knightsLeft.join('/')}`,
+                        `Knights left in reserve (Basic/Strong/Mighty, max 2 each): ${pub().knightsLeft.join('/')}`,
+                      )}
+                    >
+                      {t('卫', 'Kn')} <b>{pub().knightsLeft.join('/')}</b>
+                    </span>
+                  </Show>
                 </div>
               )}
             </Show>
 
-            <div class="devcards" aria-label="发展卡">
+            <div class="devcards" aria-label={t('发展卡', 'Development Cards')}>
               <For each={DEV_CARDS.filter((c) => m().devCards[DEV_CARDS.indexOf(c)] + m().newDevCards[DEV_CARDS.indexOf(c)] > 0)}>
                 {(card) => {
                   const i = DEV_CARDS.indexOf(card);
@@ -540,10 +722,10 @@ export function HandBar(props: {
                     <button
                       class="devcard"
                       disabled={card === 'VictoryPoint' || !playable(card)}
-                      title={`${DEV_HELP[card]}${fresh() ? `（${fresh()} 张下回合可用）` : ''}`}
+                      title={`${devHelpText(card)}${fresh() ? t(`（${fresh()} 张本回合新买，下回合可用）`, ` (${fresh()} bought this turn — playable next turn)`) : ''}`}
                       onClick={() => props.onDevCard(card)}
                     >
-                      {DEV_NAME[card]}
+                      {devNameText(card)}
                       <b>×{ready() + fresh()}</b>
                     </button>
                   );
@@ -554,27 +736,33 @@ export function HandBar(props: {
             <div class="actions">
               <Show when={g.has('RollDice')}>
                 <button class="primary roll-cta" onClick={() => g.act((a) => a.type === 'RollDice')}>
-                  掷骰子
+                  {t('掷骰子', 'Roll Dice')}
                 </button>
               </Show>
               <Show when={canActMain() || isSpecialBuild()}>
-                <For each={[['road', '道路', 'BuildRoad', 0], ['settlement', '村庄', 'BuildSettlement', 1], ['city', '城市', 'BuildCity', 2]] as const}>
-                  {([mode, label, type, costIndex]) => (
+                <For each={[['road', '道路', 'Road', 'BuildRoad', 0], ['settlement', '村庄', 'Settlement', 'BuildSettlement', 1], ['city', '城市', 'City', 'BuildCity', 2]] as const}>
+                  {([mode, labelZh, labelEn, type, costIndex]) => (
                     <button
                       class="build"
                       classList={{ on: g.mode() === mode }}
                       disabled={!g.has(type)}
                       onClick={() => g.setMode(mode)}
-                      title={`${label}：${COSTS[costIndex].points}`}
+                      title={`${t(labelZh, labelEn)}: ${t(COSTS[costIndex].points, COSTS[costIndex].pointsEn)}`}
                     >
-                      {label}
+                      {t(labelZh, labelEn)}
                       <SetView set={COSTS[costIndex].cost} />
                     </button>
                   )}
                 </For>
                 <Show when={g.seafaring}>
-                  <button class="build" classList={{ on: g.mode() === 'ship' }} disabled={!g.has('BuildShip')} onClick={() => g.setMode('ship')} title="船：沿海岸和海面延伸，登上新岛屿">
-                    船
+                  <button
+                    class="build"
+                    classList={{ on: g.mode() === 'ship' }}
+                    disabled={!g.has('BuildShip')}
+                    onClick={() => g.setMode('ship')}
+                    title={t('船：沿海岸和海面延伸，登上新岛屿', 'Ship: extend sea lanes to settle outer islands')}
+                  >
+                    {t('船', 'Ship')}
                     <SetView set={COSTS[4].cost} />
                   </button>
                   <Show when={canActMain()}>
@@ -583,9 +771,9 @@ export function HandBar(props: {
                       classList={{ on: g.mode() === 'move' }}
                       disabled={!g.has('MoveShip')}
                       onClick={() => g.setMode('move')}
-                      title="每回合可以把一艘航线末端的船移到别处（本回合造的船除外）"
+                      title={t('每回合可以把一艘航线末端的船移到别处（本回合造的船除外）', 'Move 1 open-end Ship once per turn (except ships built this turn)')}
                     >
-                      移船
+                      {t('移船', 'Move Ship')}
                     </button>
                   </Show>
                 </Show>
@@ -595,9 +783,9 @@ export function HandBar(props: {
                     classList={{ on: g.mode() === 'knight' }}
                     disabled={!g.has('RecruitKnight')}
                     onClick={() => g.setMode('knight')}
-                    title="招募初阶铁卫（1 羊 + 1 矿）"
+                    title={t('招募初阶铁卫（1 羊 + 1 矿）', 'Recruit Basic Knight (1 Wool + 1 Ore)')}
                   >
-                    铁卫
+                    {t('铁卫', 'Knight')}
                     <SetView set={[0, 0, 1, 0, 1]} />
                   </button>
                   <button
@@ -605,9 +793,9 @@ export function HandBar(props: {
                     classList={{ on: g.mode() === 'activate' }}
                     disabled={!g.has('ActivateKnight')}
                     onClick={() => g.setMode('activate')}
-                    title="激活铁卫（1 麦），抵御黑帆舰队"
+                    title={t('激活铁卫（1 麦），抵御黑帆舰队', 'Activate Knight (1 Grain) to defend cities')}
                   >
-                    激活
+                    {t('激活', 'Activate')}
                     <SetView set={[0, 0, 0, 1, 0]} />
                   </button>
                   <button
@@ -615,18 +803,18 @@ export function HandBar(props: {
                     classList={{ on: g.mode() === 'promote' }}
                     disabled={!g.has('PromoteKnight')}
                     onClick={() => g.setMode('promote')}
-                    title="晋升铁卫阶位（1 羊 + 1 矿）"
+                    title={t('晋升铁卫阶位（1 羊 + 1 矿）', 'Promote Knight rank (1 Wool + 1 Ore)')}
                   >
-                    晋升
+                    {t('晋升', 'Promote')}
                   </button>
                   <Show when={g.has('MoveKnight')}>
                     <button
                       class="build"
                       classList={{ on: g.mode() === 'knightMove' }}
                       onClick={() => g.setMode('knightMove')}
-                      title="调遣已激活铁卫沿道路移动或驱逐对手低阶铁卫"
+                      title={t('调遣已激活铁卫沿道路移动或驱逐对手低阶铁卫', 'Move an active Knight along your roads or displace a weaker rival Knight')}
                     >
-                      调遣
+                      {t('调遣', 'Move')}
                     </button>
                   </Show>
                   <Show when={g.has('ChaseRobber')}>
@@ -634,18 +822,18 @@ export function HandBar(props: {
                       class="build"
                       classList={{ on: g.mode() === 'chase' }}
                       onClick={() => g.setMode('chase')}
-                      title="使用相邻激活铁卫驱赶强盗"
+                      title={t('使用相邻激活铁卫驱赶强盗', 'Drive off the adjacent Robber/Pirate with an active Knight')}
                     >
-                      驱匪
+                      {t('驱匪', 'Chase')}
                     </button>
                   </Show>
                   <button
                     class="build"
                     classList={{ primary: g.has('UpgradeCity') }}
                     onClick={() => props.onCitadel?.()}
-                    title="查看并升级商贸/军政/学术城邦科技与大都会"
+                    title={t('查看并升级商贸/军政/学术城邦科技与大都会', 'Upgrade Trade / Politics / Science tracks & Metropolises')}
                   >
-                    城邦科技
+                    {t('城邦科技', 'City Tech')}
                   </button>
                 </Show>
                 <Show when={g.fishermen && canActMain()}>
@@ -658,9 +846,9 @@ export function HandBar(props: {
                         g.has('PassOldBoot'),
                     }}
                     onClick={() => props.onFishMarket?.()}
-                    title="消耗海鱼兑换奇策，或转送破旧皮靴"
+                    title={t('消耗海鱼兑换奇策，或转送破旧皮靴', 'Spend Fish tokens or pass the Old Boot')}
                   >
-                    鱼市 ({g.me !== null ? g.view().players[g.me]?.fishCount ?? 0 : 0})
+                    {t('鱼市', 'Fish')} ({g.me !== null ? g.view().players[g.me]?.fishCount ?? 0 : 0})
                   </button>
                 </Show>
                 <Show when={g.caravans}>
@@ -669,9 +857,9 @@ export function HandBar(props: {
                     classList={{ on: g.mode() === 'bridge' }}
                     disabled={!g.has('BuildBridge')}
                     onClick={() => g.setMode('bridge')}
-                    title="跨黄金河架设石拱桥（2砖 + 1木，奖励 +2 金币）"
+                    title={t('跨黄金河架设石拱桥（2砖 + 1木，奖励 +2 金币）', 'Build Stone Bridge across Golden River (2 Brick + 1 Wood, +2 Gold)')}
                   >
-                    石桥
+                    {t('石桥', 'Bridge')}
                     <SetView set={[2, 1, 0, 0, 0]} />
                   </button>
                   <Show when={canActMain()}>
@@ -680,9 +868,9 @@ export function HandBar(props: {
                       classList={{ primary: g.has('SpendCoinsResource') }}
                       disabled={!g.has('SpendCoinsResource')}
                       onClick={() => props.onCoinMarket?.()}
-                      title="每 2 枚金币可从银行购买任意 1 张资源"
+                      title={t('每 2 枚金币可从银行购买任意 1 张资源', 'Spend 2 Gold coins to buy any 1 bank resource')}
                     >
-                      金币兑物 ({g.me !== null ? g.view().players[g.me]?.coins ?? 0 : 0})
+                      {t('金币兑物', 'Gold Shop')} ({g.me !== null ? g.view().players[g.me]?.coins ?? 0 : 0})
                     </button>
                   </Show>
                 </Show>
@@ -693,22 +881,22 @@ export function HandBar(props: {
                       primary: g.has('RaidPirateLair') || g.has('HaulFishShoal') || g.has('TradeSpice'),
                     }}
                     onClick={() => props.onExplorers?.()}
-                    title="推进围剿海盗、远洋渔运与香料盟约三大任务链（每阶 +1 分）"
+                    title={t('推进围剿海盗、远洋渔运与香料盟约三大任务链（每阶 +1 分）', 'Advance Pirate, Fishery & Spice missions (+1 VP/step)')}
                   >
-                    远洋任务
+                    {t('远洋任务', 'Missions')}
                   </button>
                   <button
                     class="build"
                     classList={{ primary: g.has('SpendCoinsResource') }}
                     disabled={!g.has('SpendCoinsResource')}
                     onClick={() => props.onCoinMarket?.()}
-                    title="每 2 枚金币可从银行购买任意 1 张资源"
+                    title={t('每 2 枚金币可从银行购买任意 1 张资源', 'Spend 2 Gold coins to buy any 1 bank resource')}
                   >
-                    金币兑物 ({g.me !== null ? g.view().players[g.me]?.coins ?? 0 : 0})
+                    {t('金币兑物', 'Gold Shop')} ({g.me !== null ? g.view().players[g.me]?.coins ?? 0 : 0})
                   </button>
                 </Show>
                 <button class="build" disabled={!g.has('BuyDevCard')} onClick={() => g.act((a) => a.type === 'BuyDevCard')}>
-                  发展卡
+                  {t('发展卡', 'Dev Card')}
                   <SetView set={COSTS[3].cost} />
                 </button>
                 <span class="action-sep" aria-hidden="true" />
@@ -716,15 +904,15 @@ export function HandBar(props: {
                   when={canActMain()}
                   fallback={
                     <button class="primary" disabled={!g.has('EndTurn')} onClick={() => g.act((a) => a.type === 'EndTurn')}>
-                      跳过
+                      {t('跳过', 'Pass')}
                     </button>
                   }
                 >
                   <button class="trade-btn" onClick={props.onTrade}>
-                    交易
+                    {t('交易', 'Trade')}
                   </button>
                   <button class="primary end-btn" disabled={!g.has('EndTurn')} onClick={() => g.act((a) => a.type === 'EndTurn')}>
-                    {isPaired() ? '结束副回合' : '结束回合'}
+                    {isPaired() ? t('结束副回合', 'End Paired Turn') : t('结束回合', 'End Turn')}
                   </button>
                 </Show>
               </Show>
@@ -779,15 +967,31 @@ export function ReplayBar(props: { game: Game; replay: ReplayControls }) {
   const [copied, setCopied] = createSignal(false);
   const link = () => g.replayLink?.() ?? null;
   return (
-    <div class="panel replay-bar" role="group" aria-label="回放控制">
+    <div class="panel replay-bar" role="group" aria-label={t('回放控制', 'Replay Controls')}>
       <div class="replay-row">
-        <button class="icon" onClick={() => r.step(-1)} disabled={r.position() === 0} aria-label="后退一步" title="后退一步">
+        <button
+          class="icon"
+          onClick={() => r.step(-1)}
+          disabled={r.position() === 0}
+          aria-label={t('后退一步', 'Step Back')}
+          title={t('后退一步', 'Step Back')}
+        >
           ‹
         </button>
-        <button class="primary replay-play" onClick={() => r.toggle()} aria-label={r.playing() ? '暂停' : '播放'}>
-          {r.playing() ? '暂停' : r.position() >= r.length ? '重播' : '播放'}
+        <button
+          class="primary replay-play"
+          onClick={() => r.toggle()}
+          aria-label={r.playing() ? t('暂停', 'Pause') : t('播放', 'Play')}
+        >
+          {r.playing() ? t('暂停', 'Pause') : r.position() >= r.length ? t('重播', 'Replay') : t('播放', 'Play')}
         </button>
-        <button class="icon" onClick={() => r.step(1)} disabled={r.position() >= r.length} aria-label="前进一步" title="前进一步">
+        <button
+          class="icon"
+          onClick={() => r.step(1)}
+          disabled={r.position() >= r.length}
+          aria-label={t('前进一步', 'Step Forward')}
+          title={t('前进一步', 'Step Forward')}
+        >
           ›
         </button>
         <input
@@ -797,7 +1001,7 @@ export function ReplayBar(props: { game: Game; replay: ReplayControls }) {
           max={r.length}
           value={r.position()}
           onInput={(e) => r.seek(Number(e.currentTarget.value))}
-          aria-label="进度"
+          aria-label={t('进度', 'Timeline')}
         />
         <span class="replay-pos muted">
           {r.position()}/{r.length}
@@ -816,10 +1020,10 @@ export function ReplayBar(props: { game: Game; replay: ReplayControls }) {
         <select
           value={r.viewer() ?? -1}
           onChange={(e) => r.setViewer(Number(e.currentTarget.value) < 0 ? null : Number(e.currentTarget.value))}
-          aria-label="视角"
+          aria-label={t('视角', 'Perspective')}
         >
-          <option value={-1}>公开视角</option>
-          <For each={r.players}>{(_, i) => <option value={i()}>{g.name(i())} 的手牌</option>}</For>
+          <option value={-1}>{t('公开视角', 'Public View')}</option>
+          <For each={r.players}>{(_, i) => <option value={i()}>{t(`${g.name(i())} 的手牌`, `${g.name(i())}’s Hand`)}</option>}</For>
         </select>
         <Show when={link()}>
           {(url) => (
@@ -831,12 +1035,12 @@ export function ReplayBar(props: { game: Game; replay: ReplayControls }) {
                 });
               }}
             >
-              {copied() ? '已复制' : '复制链接'}
+              {copied() ? t('已复制', 'Copied') : t('复制链接', 'Copy Link')}
             </button>
           )}
         </Show>
         <Show when={!EMBEDDED}>
-          <button onClick={() => downloadReplay(r.record)}>下载</button>
+          <button onClick={() => downloadReplay(r.record)}>{t('下载', 'Download')}</button>
         </Show>
       </div>
     </div>
@@ -1058,17 +1262,48 @@ export function TileTooltip(props: { game: Game }) {
             }}
           >
             <div class="tile-tooltip-head">
-              <b>{TERRAIN_NAME[h().terrain]}</b>
-              <Show when={res()}>{(r) => <span class="muted">产{RESOURCE_NAME[r()]}</span>}</Show>
+              <b>{h().isFishLake ? t('丰饶内陆湖', 'Inland Trout Lake') : terrainLabel(h().terrain)}</b>
+              <Show when={res()}>{(r) => <span class="muted">{t(`产${resourceLabel(r())}`, `Yields ${resourceLabel(r())}`)}</span>}</Show>
               <Show when={h().terrain === 'Gold'}>
-                <span class="muted">产任意资源</span>
+                <span class="muted">{t('产任意资源', 'Any resource')}</span>
+              </Show>
+              <Show when={h().isFishLake}>
+                <span class="muted">{t('产海鱼', 'Yields Fish')}</span>
+                <span class="tile-num">{t('2 / 12 点', '2 or 12')}</span>
               </Show>
               <Show when={h().number > 0}>
                 <span class="tile-num" classList={{ hot: hot() }}>
-                  {h().number} 点
+                  {h().number} {t('点', '')}
                 </span>
               </Show>
             </div>
+            <Show when={h().commodity}>
+              {(c) => (
+                <div class="tile-tooltip-sub muted">
+                  <span>{t(`🏰 城市兼产商品：${commodityLabel(c())}`, `🏰 Cities also yield ${commodityLabel(c())}`)}</span>
+                </div>
+              )}
+            </Show>
+            <Show when={h().givesCoin}>
+              <div class="tile-tooltip-sub muted">
+                <span>{t('🪙 产出时每座建筑额外 +1 金币', '🪙 +1 Gold coin per building on payout')}</span>
+              </div>
+            </Show>
+            <Show when={h().explorerSite === 'pirateLair'}>
+              <div class="tile-tooltip-sub muted">
+                <span>{t('☠ 海盗巢穴：航线抵达花 1羊+1矿 清剿（+1分 +2币）', '☠ Pirate Lair: 1 Wool + 1 Ore (+1 VP, +2 Gold)')}</span>
+              </div>
+            </Show>
+            <Show when={h().explorerSite === 'deepShoal'}>
+              <div class="tile-tooltip-sub muted">
+                <span>{t('🐟 远洋大渔场：船队抵达花 1木+1麦 捕捞（+1分 +2币）', '🐟 Deep Fish Shoal: 1 Wood + 1 Grain (+1 VP, +2 Gold)')}</span>
+              </div>
+            </Show>
+            <Show when={h().explorerSite === 'spiceIsland'}>
+              <div class="tile-tooltip-sub muted">
+                <span>{t('🏺 香料村落：抵达花 1羊+1麦 缔约（+1分 + 永久特权）', '🏺 Spice Village: 1 Wool + 1 Grain (+1 VP + perk)')}</span>
+              </div>
+            </Show>
             <Show when={h().pips > 0}>
               <div class="tile-tooltip-sub muted">
                 <span>{'•'.repeat(h().pips)}</span>
@@ -1078,10 +1313,10 @@ export function TileTooltip(props: { game: Game }) {
               </div>
             </Show>
             <Show when={h().hasRobber}>
-              <div class="tile-tooltip-warn">强盗封锁中（暂停产出）</div>
+              <div class="tile-tooltip-warn">{t('强盗封锁中（暂停产出）', 'Blocked by Robber (no yield)')}</div>
             </Show>
             <Show when={h().hasPirate}>
-              <div class="tile-tooltip-warn">海盗封锁海域（禁航）</div>
+              <div class="tile-tooltip-warn">{t('海盗封锁海域（禁航）', 'Blocked by Pirate (no ships)')}</div>
             </Show>
           </div>
         );

@@ -1,5 +1,6 @@
 import { createEffect, createSignal, Show } from 'solid-js';
 import { errorText } from '../game/text';
+import { t } from '../i18n';
 import { account, accountsEnabled, checkRegistration, login, logout, logoutEverywhere, register } from '../net/account';
 import { myProfile, refreshMyProfile } from '../net/ranking';
 import { TierBadge } from './Ranking';
@@ -23,19 +24,19 @@ function SignedIn(props: { username: string }) {
   return (
     <div class="account-bar">
       <span class="grow">
-        已登录 <b class="account-name">{props.username}</b>
+        {t('已登录', 'Signed in as')} <b class="account-name">{props.username}</b>
         <Verified />
         <Show when={myProfile()}>{(p) => <TierBadge tier={p().tier} rating={p().rating} />}</Show>
       </span>
       <button class="small" onClick={() => void logout()}>
-        退出登录
+        {t('退出登录', 'Sign Out')}
       </button>
       <button
         class="small ghost"
-        title="让所有设备上的登录都失效"
+        title={t('让所有设备上的登录都失效', 'Revoke sessions on all devices')}
         onClick={async () => setError(await logoutEverywhere())}
       >
-        退出所有设备
+        {t('退出所有设备', 'Sign Out All')}
       </button>
       <Show when={error()}>
         <p class="form-error">{errorText(error()!)}</p>
@@ -70,15 +71,20 @@ function SignIn() {
 
   return (
     <details class="account">
-      <summary>登录 / 注册账号（可选）</summary>
+      <summary>{t('登录 / 注册账号（可选）', 'Sign In / Register (Optional)')}</summary>
       <form class="account-form" onSubmit={submit}>
-        <p class="muted small">登录后用户名就是你的昵称，在任何设备打开邀请链接都能回到自己的座位。不登录也能直接玩。</p>
+        <p class="muted small">
+          {t(
+            '登录后用户名就是你的昵称，在任何设备打开邀请链接都能回到自己的座位。不登录也能直接玩。',
+            'Sign in to bind your username and reclaim your seat across devices. Guest play works without signing in.',
+          )}
+        </p>
         <div class="seg small">
           <button type="button" classList={{ on: mode() === 'login' }} onClick={() => (setMode('login'), setError(null))}>
-            登录
+            {t('登录', 'Sign In')}
           </button>
           <button type="button" classList={{ on: mode() === 'register' }} onClick={() => (setMode('register'), setError(null))}>
-            注册
+            {t('注册', 'Register')}
           </button>
         </div>
         <input
@@ -88,8 +94,8 @@ function SignIn() {
           autocomplete="username"
           autocapitalize="off"
           spellcheck={false}
-          placeholder="用户名"
-          aria-label="用户名"
+          placeholder={t('用户名', 'Username')}
+          aria-label={t('用户名', 'Username')}
           onInput={(e) => setUsername(e.currentTarget.value)}
         />
         <input
@@ -97,12 +103,14 @@ function SignIn() {
           type="password"
           value={password()}
           autocomplete={mode() === 'login' ? 'current-password' : 'new-password'}
-          placeholder={mode() === 'login' ? '密码' : '密码（至少 12 个字符）'}
-          aria-label="密码"
+          placeholder={mode() === 'login' ? t('密码', 'Password') : t('密码（至少 12 个字符）', 'Password (min 12 chars)')}
+          aria-label={t('密码', 'Password')}
           onInput={(e) => setPassword(e.currentTarget.value)}
         />
         <Show when={mode() === 'register'}>
-          <p class="muted small">用户名只能用字母、数字、_ 和 -（不区分大小写），最长 32 位。</p>
+          <p class="muted small">
+            {t('用户名只能用字母、数字、_ 和 -（不区分大小写），最长 32 位。', 'Letters, digits, _ and - only (case-insensitive, max 32 chars).')}
+          </p>
         </Show>
         <Show when={error()}>
           <p class="form-error" role="alert">
@@ -110,7 +118,7 @@ function SignIn() {
           </p>
         </Show>
         <button class="primary" type="submit" disabled={busy()}>
-          {busy() ? '请稍候…' : mode() === 'login' ? '登录' : '注册并登录'}
+          {busy() ? t('请稍候…', 'Working…') : mode() === 'login' ? t('登录', 'Sign In') : t('注册并登录', 'Register & Sign In')}
         </button>
       </form>
     </details>
@@ -120,7 +128,7 @@ function SignIn() {
 /** Mark for players signed in with an account. */
 export function Verified() {
   return (
-    <span class="verified" title="已登录账号" aria-label="已登录账号">
+    <span class="verified" title={t('已登录账号', 'Verified account')} aria-label={t('已登录账号', 'Verified account')}>
       ✓
     </span>
   );

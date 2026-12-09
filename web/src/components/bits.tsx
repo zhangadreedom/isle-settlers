@@ -2,13 +2,18 @@ import { createSignal, For, onCleanup, type JSX } from 'solid-js';
 import type { ResourceSet } from '../generated/proto';
 import { isColorblindMode, onColorblindChange, SEAT_SYMBOLS } from '../board/a11y';
 import { PLAYER_CSS } from '../board/palette';
-import { COMMODITIES, COMMODITY_CSS, COMMODITY_NAME, COMMODITY_SHORT, RESOURCES, RESOURCE_CSS, RESOURCE_NAME, RESOURCE_SHORT } from '../game/text';
+import { COMMODITIES, COMMODITY_CSS, RESOURCES, RESOURCE_CSS } from '../game/text';
+import { commodityLabel, commodityShortLabel, resourceLabel, resourceShortLabel, t } from '../i18n';
 
 /** A small resource tile, e.g. for costs and trade pickers. */
 export function ResIcon(props: { r: number; size?: 'sm' | 'md' | 'lg' }) {
   return (
-    <span class={`res res-${props.size ?? 'sm'}`} style={{ '--c': RESOURCE_CSS[props.r] }} title={RESOURCE_NAME[RESOURCES[props.r]]}>
-      {RESOURCE_SHORT[RESOURCES[props.r]]}
+    <span
+      class={`res res-${props.size ?? 'sm'}`}
+      style={{ '--c': RESOURCE_CSS[props.r] }}
+      title={resourceLabel(RESOURCES[props.r])}
+    >
+      {resourceShortLabel(RESOURCES[props.r])}
     </span>
   );
 }
@@ -16,8 +21,12 @@ export function ResIcon(props: { r: number; size?: 'sm' | 'md' | 'lg' }) {
 /** A small commodity tile (Paper, Cloth, Coin). */
 export function CommIcon(props: { c: number; size?: 'sm' | 'md' | 'lg' }) {
   return (
-    <span class={`res res-${props.size ?? 'sm'}`} style={{ '--c': COMMODITY_CSS[props.c] }} title={COMMODITY_NAME[COMMODITIES[props.c]]}>
-      {COMMODITY_SHORT[COMMODITIES[props.c]]}
+    <span
+      class={`res res-${props.size ?? 'sm'}`}
+      style={{ '--c': COMMODITY_CSS[props.c] }}
+      title={commodityLabel(COMMODITIES[props.c])}
+    >
+      {commodityShortLabel(COMMODITIES[props.c])}
     </span>
   );
 }
@@ -53,11 +62,21 @@ export function Stepper(props: { value: number; min?: number; max: number; onCha
   return (
     <div class="stepper">
       {props.label}
-      <button class="icon" disabled={props.value <= (props.min ?? 0)} onClick={() => props.onChange(props.value - 1)} aria-label="减少">
+      <button
+        class="icon"
+        disabled={props.value <= (props.min ?? 0)}
+        onClick={() => props.onChange(props.value - 1)}
+        aria-label={t('减少', 'Decrease')}
+      >
         −
       </button>
       <span class="stepper-value">{props.value}</span>
-      <button class="icon" disabled={props.value >= props.max} onClick={() => props.onChange(props.value + 1)} aria-label="增加">
+      <button
+        class="icon"
+        disabled={props.value >= props.max}
+        onClick={() => props.onChange(props.value + 1)}
+        aria-label={t('增加', 'Increase')}
+      >
         +
       </button>
     </div>
@@ -71,7 +90,7 @@ export function Modal(props: { title: string; children: JSX.Element; onClose?: (
         <header>
           <h2>{props.title}</h2>
           {props.onClose ? (
-            <button class="icon close" onClick={() => props.onClose?.()} aria-label="关闭">
+            <button class="icon close" onClick={() => props.onClose?.()} aria-label={t('关闭', 'Close')}>
               ×
             </button>
           ) : null}

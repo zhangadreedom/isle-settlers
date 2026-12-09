@@ -1120,32 +1120,76 @@ async fn public_rooms_directory_kick_swap_rematch_and_custom_map() {
     server.stop().await;
 }
 
-fn record_bot_game(scenario: isle_core::Scenario, seed: u64) -> (isle_proto::ReplayRecord, isle_core::GameState) {
-    use isle_ai::{Bot, GreedyBot};
-    use isle_core::{GameConfig, GameState};
+fn record_daily_game(
+    date_key: &str,
+    want_seat0_win: bool,
+    salt_start: u64,
+) -> (isle_proto::ReplayRecord, isle_core::GameState) {
+    use isle_ai::{Bot, GreedyBot, RandomBot};
+    use isle_core::GameState;
     use isle_proto::{ReplayPlayer, ReplayRecord};
 
-    let config = GameConfig::scenario(scenario, 4);
-    let mut g = GameState::new(config, seed).unwrap();
-    let mut bots: Vec<GreedyBot> = (0..4).map(|k| GreedyBot::new(seed * 11 + k)).collect();
-    let mut actions = Vec::new();
-    let mut legal = Vec::new();
-    while let Some(p) = g.to_move() {
-        g.legal_actions(p, &mut legal);
-        let a = bots[p as usize].choose(&g, p, &legal);
-        g.apply(p, a).unwrap();
-        actions.push((p, a));
+    let (seed, config, bot_level) = isle_server::daily::expected_daily_spec(date_key).unwrap();
+    for attempt in salt_start..(salt_start + 200) {
+        let mut g = GameState::new(config, seed).unwrap();
+        let mut seat0_win_bot = GreedyBot::new(attempt * 97 + 1);
+        let mut seat0_loss_bot = RandomBot::new(attempt * 131 + 7);
+        let mut opp_win_bots: [GreedyBot; 3] = [
+            GreedyBot::new((seed << 8) | 1 ^ (attempt * 17)),
+            GreedyBot::new((seed << 8) | 2 ^ (attempt * 31)),
+            GreedyBot::new((seed << 8) | 3 ^ (attempt * 47)),
+        ];
+        let mut opp_weak_bots: [RandomBot; 3] = [
+            RandomBot::new(attempt * 53 + 11),
+            RandomBot::new(attempt * 71 + 13),
+            RandomBot::new(attempt * 89 + 19),
+        ];
+        let mut actions = Vec::new();
+        let mut legal = Vec::new();
+        while let Some(next) = g.to_move() {
+            if g.turn >= 500 {
+                break;
+            }
+            let p = if g.phase == isle_core::Phase::Main
+                && let Some(offer) = g.trade
+                && let Some(q) = (0..g.num_players())
+                    .find(|&q| offer.responses[q] == isle_core::TradeResponse::Pending)
+            {
+                q as u8
+            } else {
+                next
+            };
+            g.legal_actions(p, &mut legal);
+            let a = if p == 0 {
+                if want_seat0_win {
+                    seat0_win_bot.choose(&g, p, &legal)
+                } else {
+                    seat0_loss_bot.choose(&g, p, &legal)
+                }
+            } else if want_seat0_win {
+                opp_weak_bots[(p - 1) as usize].choose(&g, p, &legal)
+            } else {
+                opp_win_bots[(p - 1) as usize].choose(&g, p, &legal)
+            };
+            g.apply(p, a).unwrap();
+            actions.push((p, a));
+        }
+        if let Some(w) = g.winner
+            && ((w == 0) == want_seat0_win)
+        {
+            let players = (0..4)
+                .map(|i| ReplayPlayer {
+                    name: if i == 0 { "Player".into() } else { String::new() },
+                    bot: (i != 0).then_some(bot_level),
+                })
+                .collect();
+            return (
+                ReplayRecord::new(config, seed, players, &actions, g.winner),
+                g,
+            );
+        }
     }
-    let players = (0..4)
-        .map(|i| ReplayPlayer {
-            name: if i == 0 { "Player".into() } else { String::new() },
-            bot: (i != 0).then_some(BotLevel::Normal),
-        })
-        .collect();
-    (
-        ReplayRecord::new(config, seed, players, &actions, g.winner),
-        g,
-    )
+    panic!("could not find daily game with want_seat0_win={want_seat0_win} for {date_key}");
 }
 
 #[tokio::test]
@@ -1164,50 +1208,70 @@ async fn daily_challenge_anti_cheat_leaderboard_and_caravans_room() {
     };
     let server = Server::start(config.clone()).await;
 
-    // 1. Date validation on GET /api/daily.
-    for bad_path in ["/api/daily", "/api/daily?date=bad", "/api/daily?date=2026-13-01"] {
+    // 1. Date validation on GET /api/daily (including impossible calendar dates like Feb 30).
+    for bad_path in [
+        "/api/daily",
+        "/api/daily?date=bad",
+        "/api/daily?date=2026-13-01",
+        "/api/daily?date=2026-02-30",
+    ] {
         let (status, _, _) = http(server.addr, "GET", bad_path, &[], None).await;
         assert_eq!(status, 400, "{bad_path}");
     }
-    let (status, _, body) = http(server.addr, "GET", "/api/daily?date=2026-11-28", &[], None).await;
+    let test_date = "2026-11-26";
+    let (status, _, body) =
+        http(server.addr, "GET", &format!("/api/daily?date={test_date}"), &[], None).await;
     assert_eq!(status, 200);
     let empty: DailyLeaderboard = serde_json::from_str(&body).unwrap();
-    assert_eq!(empty.date_key, "2026-11-28");
+    assert_eq!(empty.date_key, test_date);
     assert!(empty.entries.is_empty());
 
-    // Build two distinct finished replays (pick winning seat for fast & slow wins, plus a losing seat).
-    let (rep_a, end_a) = record_bot_game(isle_core::Scenario::Classic, 10);
-    let (rep_b, end_b) = record_bot_game(isle_core::Scenario::Caravans, 25);
-    let win_seat_a = end_a.winner.unwrap();
-    let lose_seat_a = (win_seat_a + 1) % 4;
-    let win_seat_b = end_b.winner.unwrap();
+    // Build legitimate seat-0 daily replays (one losing run + two winning runs).
+    let (rep_loss, _) = record_daily_game(test_date, false, 1);
+    let (rep_a, end_a) = record_daily_game(test_date, true, 1);
+    let (rep_b, _) = record_daily_game(test_date, true, 50);
 
-    // 2. Tampered replay (corrupt action byte) and unfinished replay are rejected with 400!
+    // 2. Tampered replay, unfinished replay, wrong seed/scenario, lowered VP, and Easy-AI spoof are all rejected with 400!
     let mut tampered = rep_a.clone();
     tampered.actions[1] ^= 0x7F;
-    let bad_req = DailySubmitRequest {
-        date_key: "2026-11-28".into(),
-        seat: win_seat_a,
-        player_name: "Cheater".into(),
-        replay: tampered,
-    };
-    let (status, _, _) = http(
-        server.addr,
-        "POST",
-        "/api/daily",
-        &[],
-        Some(&serde_json::to_string(&bad_req).unwrap()),
-    )
-    .await;
-    assert_eq!(status, 400, "tampered replay must be rejected");
+    let mut wrong_seed = rep_a.clone();
+    wrong_seed.seed = "42".into();
+    let mut lowered_vp = rep_a.clone();
+    lowered_vp.config.victory_points = 5;
+    let mut easy_bots = rep_a.clone();
+    easy_bots.players[1].bot = Some(BotLevel::Easy);
+
+    for (label, bad_replay, bad_seat) in [
+        ("tampered action", tampered, 0u8),
+        ("wrong seed", wrong_seed, 0u8),
+        ("lowered VP", lowered_vp, 0u8),
+        ("easy bot spoof", easy_bots, 0u8),
+        ("non-zero seat", rep_a.clone(), 1u8),
+    ] {
+        let bad_req = DailySubmitRequest {
+            date_key: test_date.into(),
+            seat: bad_seat,
+            player_name: "Cheater".into(),
+            replay: bad_replay,
+        };
+        let (status, _, _) = http(
+            server.addr,
+            "POST",
+            "/api/daily",
+            &[],
+            Some(&serde_json::to_string(&bad_req).unwrap()),
+        )
+        .await;
+        assert_eq!(status, 400, "{label} must be rejected");
+    }
 
     let mut unfinished = rep_a.clone();
     let half_actions = &rep_a.actions().unwrap()[..12];
     unfinished.actions = isle_proto::replay::encode_actions(half_actions);
     unfinished.winner = None;
     let unfin_req = DailySubmitRequest {
-        date_key: "2026-11-28".into(),
-        seat: win_seat_a,
+        date_key: test_date.into(),
+        seat: 0,
         player_name: "Quitter".into(),
         replay: unfinished,
     };
@@ -1223,10 +1287,10 @@ async fn daily_challenge_anti_cheat_leaderboard_and_caravans_room() {
 
     // 3. Guest loss submitted first, then upgraded by a guest win under same canonical name ("alice").
     let loss_req = DailySubmitRequest {
-        date_key: "2026-11-28".into(),
-        seat: lose_seat_a,
+        date_key: test_date.into(),
+        seat: 0,
         player_name: "  Alice \n".into(),
-        replay: rep_a.clone(),
+        replay: rep_loss.clone(),
     };
     let (status, _, body) = http(
         server.addr,
@@ -1246,8 +1310,8 @@ async fn daily_challenge_anti_cheat_leaderboard_and_caravans_room() {
 
     // Upgrade "alice" with a winning run -> deduplicates and replaces the loss!
     let win_req = DailySubmitRequest {
-        date_key: "2026-11-28".into(),
-        seat: win_seat_a,
+        date_key: test_date.into(),
+        seat: 0,
         player_name: "alice".into(),
         replay: rep_a.clone(),
     };
@@ -1264,7 +1328,7 @@ async fn daily_challenge_anti_cheat_leaderboard_and_caravans_room() {
     assert_eq!(lb2.entries.len(), 1);
     assert!(lb2.entries[0].won);
     assert_eq!(lb2.entries[0].turns, end_a.turn);
-    assert_eq!(lb2.entries[0].points, end_a.victory_points(win_seat_a));
+    assert_eq!(lb2.entries[0].points, end_a.victory_points(0));
 
     // Re-submitting the loss does NOT overwrite the better winning run!
     let (status, _, body) = http(
@@ -1297,8 +1361,8 @@ async fn daily_challenge_anti_cheat_leaderboard_and_caravans_room() {
     let grant: SessionGrant = serde_json::from_str(&grant_body).unwrap();
     let auth_header = format!("Bearer {}", grant.token);
     let auth_req = DailySubmitRequest {
-        date_key: "2026-11-28".into(),
-        seat: win_seat_b,
+        date_key: test_date.into(),
+        seat: 0,
         player_name: "SpoofedName".into(),
         replay: rep_b,
     };
@@ -1363,7 +1427,7 @@ async fn daily_challenge_anti_cheat_leaderboard_and_caravans_room() {
     assert!(dir.join("daily.json").exists());
     let server2 = Server::start(config).await;
     let (status, _, body2) =
-        http(server2.addr, "GET", "/api/daily?date=2026-11-28", &[], None).await;
+        http(server2.addr, "GET", &format!("/api/daily?date={test_date}"), &[], None).await;
     assert_eq!(status, 200);
     let lb_reloaded: DailyLeaderboard = serde_json::from_str(&body2).unwrap();
     assert_eq!(lb_reloaded, lb3);

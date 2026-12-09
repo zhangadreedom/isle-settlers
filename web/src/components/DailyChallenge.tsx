@@ -15,6 +15,7 @@ import {
   type DailyChallengeSpec,
 } from '../game/daily';
 import { account } from '../net/account';
+import { scenarioTitle, t } from '../i18n';
 import {
   fetchDailyLeaderboard,
   onDailyLeaderboardUpdate,
@@ -38,8 +39,8 @@ const SCENARIO_BADGES: Record<string, { icon: string; fallbackName: string }> = 
 function formatScenarioBadge(scenario: string): string {
   const display = scenarioDisplayName(scenario);
   const meta = SCENARIO_BADGES[scenario];
-  const label = display !== scenario ? display : (meta?.fallbackName ?? display);
-  return meta ? `${meta.icon} 剧本 · ${label}` : `剧本 · ${label}`;
+  const label = t(display !== scenario ? display : (meta?.fallbackName ?? display), scenarioTitle(scenario));
+  return meta ? `${meta.icon} ${t('剧本 · ', '')}${label}` : label;
 }
 
 function formatRankMedal(rank: number): string {
@@ -147,7 +148,7 @@ export function DailyChallengeModal(props: {
   };
 
   return (
-    <Modal title="每日同图挑战赛" onClose={props.onClose} wide={!props.embedded}>
+    <Modal title={t('每日同图挑战赛', 'Daily Seed Challenge')} onClose={props.onClose} wide={!props.embedded}>
       <div
         style={{
           display: 'flex',
@@ -164,29 +165,32 @@ export function DailyChallengeModal(props: {
             📅 {spec().dateKey}
           </span>
           <span class="seed" style={{ 'font-size': '13px', color: 'var(--accent)' }}>
-            种子 #{spec().seed}
+            {t('种子', 'Seed')} #{spec().seed}
           </span>
         </div>
 
         <div>
           <div style={{ 'font-size': '18px', 'font-weight': 700, 'letter-spacing': '0.02em' }}>
-            {spec().title}
+            {t(spec().title, `Daily Challenge · ${scenarioTitle(spec().scenario)}`)}
           </div>
           <p class="muted small" style={{ 'margin-top': '4px' }}>
-            {spec().subtitle}
+            {t(
+              spec().subtitle,
+              `Same-seed global speedrun · ${spec().bot === 'mcts' ? 'Hard MCTS AI' : 'Normal Greedy AI'} · ${spec().victoryPoints} VP to win`,
+            )}
           </p>
         </div>
 
         <div class="row" style={{ gap: '6px', 'margin-top': '2px' }}>
           <span class="badge">{formatScenarioBadge(spec().scenario)}</span>
-          <span class="badge">{spec().players} 人同图</span>
+          <span class="badge">{t(`${spec().players} 人同图`, `${spec().players}P Same-Seed`)}</span>
           <span class="badge">
-            AI · {spec().bot === 'mcts' ? '困难 MCTS' : '普通贪心'}
+            AI · {spec().bot === 'mcts' ? t('困难 MCTS', 'Hard MCTS') : t('普通贪心', 'Normal')}
           </span>
           <Show when={spec().friendlyRobber}>
-            <span class="badge">友好强盗</span>
+            <span class="badge">{t('友好强盗', 'Friendly Robber')}</span>
           </Show>
-          <span class="badge">{spec().victoryPoints} 分获胜</span>
+          <span class="badge">{t(`${spec().victoryPoints} 分获胜`, `${spec().victoryPoints} VP`)}</span>
         </div>
       </div>
 
@@ -194,10 +198,15 @@ export function DailyChallengeModal(props: {
         when={record()}
         fallback={
           <div class="profile-card" style={{ gap: '4px' }}>
-            <div style={{ 'font-weight': 600 }}>今日战绩 · 尚未出征</div>
+            <div style={{ 'font-weight': 600 }}>{t('今日战绩 · 尚未出征', 'Today’s Record · Not Played Yet')}</div>
             <p class="muted small">
-              所有玩家在今日共享完全相同的岛屿地形、数字圆片与起始港口。
-              {props.embedded ? '本局记录在当前会话内即时可分享。' : '通关后将自动记录最佳回合数并上传全服验算榜！'}
+              {t(
+                '所有玩家在今日共享完全相同的岛屿地形、数字圆片与起始港口。',
+                'Every player shares the exact same hex layout, number tokens, and harbors today. ',
+              )}
+              {props.embedded
+                ? t('本局记录在当前会话内即时可分享。', 'Shareable spoiler-free result card available after completion.')
+                : t('通关后将自动记录最佳回合数并上传全服验算榜！', 'Your best turn count is automatically verified and ranked globally!')}
             </p>
           </div>
         }
@@ -214,18 +223,20 @@ export function DailyChallengeModal(props: {
           >
             <div class="row" style={{ 'justify-content': 'space-between' }}>
               <span style={{ 'font-weight': 700, color: rec().won ? 'var(--ok)' : 'var(--text)' }}>
-                {rec().won ? '🏆 今日已获胜！' : '⚔️ 今日最佳记录'}
+                {rec().won ? t('🏆 今日已获胜！', '🏆 Completed Today!') : t('⚔️ 今日最佳记录', '⚔️ Best Attempt Today')}
               </span>
-              <span class="muted small">已挑战 {rec().attempts} 次</span>
+              <span class="muted small">{t(`已挑战 ${rec().attempts} 次`, `${rec().attempts} attempt(s)`)}</span>
             </div>
             <div class="row" style={{ gap: '14px', 'font-size': '13px' }}>
               <span>
-                最佳用时：<b>{rec().bestTurns !== null ? `${rec().bestTurns} 回合` : '待通关'}</b>
+                {t('最佳用时：', 'Best: ')}
+                <b>{rec().bestTurns !== null ? t(`${rec().bestTurns} 回合`, `${rec().bestTurns} turns`) : t('待通关', 'Pending')}</b>
               </span>
               <span>
-                最高得分：<b>{rec().points} 分</b>
+                {t('最高得分：', 'Best VP: ')}
+                <b>{t(`${rec().points} 分`, `${rec().points} VP`)}</b>
               </span>
-              <span class="muted small">最近一局 {rec().turns} 回合</span>
+              <span class="muted small">{t(`最近一局 ${rec().turns} 回合`, `Last run: ${rec().turns} turns`)}</span>
             </div>
             <pre
               style={{
@@ -255,9 +266,9 @@ export function DailyChallengeModal(props: {
         >
           <div class="row" style={{ 'justify-content': 'space-between', 'align-items': 'center' }}>
             <div class="row" style={{ gap: '6px', 'align-items': 'center' }}>
-              <span style={{ 'font-weight': 700, 'font-size': '14px' }}>🏁 全服竞速排行榜</span>
+              <span style={{ 'font-weight': 700, 'font-size': '14px' }}>{t('🏁 全服竞速排行榜', '🏁 Global Speedrun Leaderboard')}</span>
               <span class="badge" style={{ 'font-size': '10.5px' }}>
-                录像防作弊验算
+                {t('录像防作弊验算', 'Replay Verified')}
               </span>
             </div>
             <button
@@ -266,7 +277,7 @@ export function DailyChallengeModal(props: {
               disabled={loadingBoard()}
               onClick={() => void loadLeaderboard(spec().dateKey)}
             >
-              刷新
+              {t('刷新', 'Refresh')}
             </button>
           </div>
 
@@ -283,10 +294,13 @@ export function DailyChallengeModal(props: {
                 }}
               >
                 <div style={{ 'font-weight': 600, 'font-size': '13px', color: 'var(--muted)' }}>
-                  离线单机模式
+                  {t('离线单机模式', 'Offline Solo Mode')}
                 </div>
                 <p class="muted small" style={{ 'margin-top': '2px' }}>
-                  当前未连接全服服务器，本机每日战绩与分享卡仍可正常使用。
+                  {t(
+                    '当前未连接全服服务器，本机每日战绩与分享卡仍可正常使用。',
+                    'Server unreachable — local daily records and share cards remain available.',
+                  )}
                 </p>
               </div>
             }
@@ -295,7 +309,7 @@ export function DailyChallengeModal(props: {
               when={leaderboard()}
               fallback={
                 <p class="muted small" style={{ padding: '8px 0', 'text-align': 'center' }}>
-                  加载全服榜单中…
+                  {t('加载全服榜单中…', 'Loading leaderboard…')}
                 </p>
               }
             >
@@ -312,7 +326,7 @@ export function DailyChallengeModal(props: {
                         'text-align': 'center',
                       }}
                     >
-                      <span class="muted small">暂无上榜记录，抢先拿今日首胜！</span>
+                      <span class="muted small">{t('暂无上榜记录，抢先拿今日首胜！', 'No runs submitted yet — claim #1 today!')}</span>
                     </div>
                   }
                 >
@@ -350,7 +364,7 @@ export function DailyChallengeModal(props: {
                               'white-space': 'nowrap',
                             }}
                           >
-                            名次
+                            {t('名次', 'Rank')}
                           </th>
                           <th
                             style={{
@@ -360,7 +374,7 @@ export function DailyChallengeModal(props: {
                               padding: '5px 8px',
                             }}
                           >
-                            玩家
+                            {t('玩家', 'Player')}
                           </th>
                           <th
                             style={{
@@ -371,7 +385,7 @@ export function DailyChallengeModal(props: {
                               'white-space': 'nowrap',
                             }}
                           >
-                            结果
+                            {t('结果', 'Result')}
                           </th>
                           <th
                             style={{
@@ -382,7 +396,7 @@ export function DailyChallengeModal(props: {
                               'white-space': 'nowrap',
                             }}
                           >
-                            回合数
+                            {t('回合数', 'Turns')}
                           </th>
                           <th
                             style={{
@@ -393,7 +407,7 @@ export function DailyChallengeModal(props: {
                               'white-space': 'nowrap',
                             }}
                           >
-                            得分
+                            {t('得分', 'VP')}
                           </th>
                         </tr>
                       </thead>
@@ -452,7 +466,7 @@ export function DailyChallengeModal(props: {
                                     color: entry.won ? 'var(--ok)' : 'var(--muted)',
                                   }}
                                 >
-                                  {entry.won ? '获胜' : '惜败'}
+                                  {entry.won ? t('获胜', 'Won') : t('惜败', 'Lost')}
                                 </span>
                               </td>
                               <td
@@ -465,7 +479,7 @@ export function DailyChallengeModal(props: {
                                 }}
                               >
                                 <b>{entry.turns}</b>
-                                <span class="muted small"> 回合</span>
+                                <span class="muted small"> {t('回合', 'T')}</span>
                               </td>
                               <td
                                 style={{
@@ -477,7 +491,7 @@ export function DailyChallengeModal(props: {
                                 }}
                               >
                                 <b>{entry.points}</b>
-                                <span class="muted small"> 分</span>
+                                <span class="muted small"> {t('分', 'VP')}</span>
                               </td>
                             </tr>
                           )}
@@ -495,13 +509,13 @@ export function DailyChallengeModal(props: {
       <footer>
         <button
           disabled={!record()}
-          title={record() ? '复制无剧透战绩分享文本' : '完成一场今日挑战后可复制分享卡'}
+          title={record() ? t('复制无剧透战绩分享文本', 'Copy spoiler-free result card') : t('完成一场今日挑战后可复制分享卡', 'Finish today’s challenge to share')}
           onClick={handleCopyShare}
         >
-          {copied() ? '已复制！' : '复制战绩分享卡'}
+          {copied() ? t('已复制！', 'Copied!') : t('复制战绩分享卡', 'Copy Share Card')}
         </button>
         <button class="primary" onClick={() => props.onStartDaily(spec())}>
-          开始今日挑战
+          {t('开始今日挑战', 'Start Daily Challenge')}
         </button>
       </footer>
     </Modal>

@@ -3,6 +3,7 @@ import type { BoardRenderer } from '../board/BoardRenderer';
 import { PLAYER_CSS } from '../board/palette';
 import type { BotLevel, BotPersona, ChatLine, SeatView } from '../generated/proto';
 import { errorText } from '../game/text';
+import { t } from '../i18n';
 import { account, accountsEnabled } from '../net/account';
 import { inviteLink, savedName, saveName, type Connection } from '../net/connection';
 import { AccountPanel, Verified } from './Account';
@@ -24,35 +25,41 @@ export function JoinPrompt(props: { room: string; onJoin: (name: string) => void
     <div class="lobby-wrap">
       <div class="lobby-stack" data-lobby-panel>
         <form class="panel lobby" onSubmit={submit}>
-          <h1>加入房间</h1>
+          <h1>{t('加入房间', 'Join Room')}</h1>
           <p class="muted">
-            房间 <code class="seed">{props.room}</code>
+            {t('房间', 'Room')} <code class="seed">{props.room}</code>
           </p>
           <Show
             when={account()}
             fallback={
               <div class="field">
-                <span>昵称</span>
+                <span>{t('昵称', 'Name')}</span>
                 <input
                   class="grow"
                   value={name()}
                   maxLength={16}
-                  placeholder="你的名字"
+                  placeholder={t('你的名字', 'Your nickname')}
                   onInput={(e) => setName(e.currentTarget.value)}
-                  aria-label="昵称"
+                  aria-label={t('昵称', 'Name')}
                   autofocus
                 />
               </div>
             }
           >
-            {(a) => <p class="muted">以账号 <b>{a().username}</b> 的身份加入。</p>}
+            {(a) => (
+              <p class="muted">
+                {t('以账号 ', 'Join as account ')}
+                <b>{a().username}</b>
+                {t(' 的身份加入。', '.')}
+              </p>
+            )}
           </Show>
           <div class="row lobby-actions">
             <button class="primary big" type="submit">
-              加入
+              {t('加入', 'Join')}
             </button>
             <button type="button" onClick={props.onCancel}>
-              返回
+              {t('返回', 'Back')}
             </button>
           </div>
         </form>
@@ -66,23 +73,30 @@ export function JoinPrompt(props: { room: string; onJoin: (name: string) => void
   );
 }
 
-const LEVEL_NAME: Record<BotLevel, string> = { Easy: 'AI · 简单', Normal: 'AI · 普通', Hard: 'AI · 困难' };
-const PERSONA_NAME: Record<BotPersona, string> = {
-  Balanced: '均衡',
-  RoadBuilder: '修路派',
-  CityBaron: '筑城派',
-  Warlord: '铁卫派',
-  Merchant: '皇商派',
+const LEVEL_NAME: Record<BotLevel, { zh: string; en: string }> = {
+  Easy: { zh: 'AI · 简单', en: 'AI · Easy' },
+  Normal: { zh: 'AI · 普通', en: 'AI · Normal' },
+  Hard: { zh: 'AI · 困难', en: 'AI · Hard' },
+};
+const PERSONA_NAME: Record<BotPersona, { zh: string; en: string }> = {
+  Balanced: { zh: '均衡', en: 'Balanced' },
+  RoadBuilder: { zh: '修路派', en: 'Road' },
+  CityBaron: { zh: '筑城派', en: 'City' },
+  Warlord: { zh: '铁卫派', en: 'Warlord' },
+  Merchant: { zh: '皇商派', en: 'Merchant' },
 };
 const PERSONA_LIST: BotPersona[] = ['Balanced', 'RoadBuilder', 'CityBaron', 'Warlord', 'Merchant'];
 
 function seatLabel(s: SeatView): string {
   switch (s.type) {
     case 'Open':
-      return '空位 · 等待加入';
+      return t('空位 · 等待加入', 'Open · Waiting');
     case 'Bot': {
-      const p = s.value.persona && s.value.persona !== 'Balanced' && s.value.level !== 'Easy' ? ` · ${PERSONA_NAME[s.value.persona]}` : '';
-      return `${LEVEL_NAME[s.value.level]}${p}`;
+      const p =
+        s.value.persona && s.value.persona !== 'Balanced' && s.value.level !== 'Easy'
+          ? ` · ${t(PERSONA_NAME[s.value.persona].zh, PERSONA_NAME[s.value.persona].en)}`
+          : '';
+      return `${t(LEVEL_NAME[s.value.level].zh, LEVEL_NAME[s.value.level].en)}${p}`;
     }
     case 'Human':
       return s.value.name;
@@ -150,22 +164,26 @@ export function RoomLobby(props: {
             <>
               <div class="lobby-head">
                 <h1>
-                  房间 <code class="seed big">{room().id}</code>
+                  {t('房间', 'Room')} <code class="seed big">{room().id}</code>
                 </h1>
                 <div class="row lobby-tools">
                   <Show when={isHost()}>
                     <button class="ghost small" onClick={props.onOpenWorkshop}>
-                      地图工坊
+                      {t('地图工坊', 'DIY Map')}
                     </button>
                   </Show>
                   <button class="ghost small" onClick={props.onOpenRules}>
-                    规则
+                    {t('规则', 'Rules')}
                   </button>
                   <SoundToggle class="ghost small" />
                   <Show when={props.onOpenShortcuts}>
                     {(openSettings) => (
-                      <button class="ghost small" onClick={() => openSettings()()} title="画面光影、语言、无障碍与快捷键 (?)">
-                        ⚙ 设置
+                      <button
+                        class="ghost small"
+                        onClick={() => openSettings()()}
+                        title={t('画面光影、语言、无障碍与快捷键 (?)', 'Visuals, Language, Accessibility & Shortcuts (?)')}
+                      >
+                        ⚙ {t('设置', 'Settings')}
                       </button>
                     )}
                   </Show>
@@ -175,9 +193,9 @@ export function RoomLobby(props: {
                 {(msg) => <p class="room-notice">{msg()}</p>}
               </Show>
               <div class="invite">
-                <input readOnly value={inviteLink(room().id)} aria-label="邀请链接" onFocus={(e) => e.currentTarget.select()} />
+                <input readOnly value={inviteLink(room().id)} aria-label={t('邀请链接', 'Invite Link')} onFocus={(e) => e.currentTarget.select()} />
                 <button class="primary" onClick={copy}>
-                  {copied() ? '已复制' : '复制邀请链接'}
+                  {copied() ? t('已复制', 'Copied') : t('复制邀请链接', 'Copy Invite Link')}
                 </button>
               </div>
 
@@ -186,97 +204,111 @@ export function RoomLobby(props: {
                   when={isHost()}
                   fallback={
                     <span class="mode-tag" classList={{ ranked: room().ranked }}>
-                      {room().ranked ? '排位赛' : '休闲局'}
+                      {room().ranked ? t('排位赛', 'Ranked') : t('休闲局', 'Casual')}
                     </span>
                   }
                 >
                   <div class="seg small">
                     <button classList={{ on: room().ranked }} onClick={() => c.send({ type: 'SetRanked', value: { ranked: true } })}>
-                      排位
+                      {t('排位', 'Ranked')}
                     </button>
                     <button classList={{ on: !room().ranked }} onClick={() => c.send({ type: 'SetRanked', value: { ranked: false } })}>
-                      休闲
+                      {t('休闲', 'Casual')}
                     </button>
                   </div>
                   <div class="seg small">
                     <button
                       classList={{ on: room().isPublic }}
                       onClick={() => c.send({ type: 'SetPublic', value: { is_public: true } })}
-                      title="显示在大厅公开房间列表"
+                      title={t('显示在大厅公开房间列表', 'Listed in Public Rooms')}
                     >
-                      公开
+                      {t('公开', 'Public')}
                     </button>
                     <button
                       classList={{ on: !room().isPublic }}
                       onClick={() => c.send({ type: 'SetPublic', value: { is_public: false } })}
-                      title="仅凭房间码或邀请链接加入"
+                      title={t('仅凭房间码或邀请链接加入', 'Join via room code or invite link only')}
                     >
-                      私密
+                      {t('私密', 'Private')}
                     </button>
                   </div>
                 </Show>
                 <Show when={!isHost()}>
-                  <span class="mode-tag">{room().isPublic ? '公开房' : '私密房'}</span>
+                  <span class="mode-tag">{room().isPublic ? t('公开房', 'Public') : t('私密房', 'Private')}</span>
                 </Show>
-                <span class="muted small">{room().ranked ? '至少两名登录玩家时计入排位分' : '不计排位分'}</span>
+                <span class="muted small">
+                  {room().ranked
+                    ? t('至少两名登录玩家时计入排位分', 'Rated when >=2 players are signed in')
+                    : t('不计排位分', 'Unrated')}
+                </span>
                 <Show when={room().scenario === 'Archipelago'}>
-                  <span class="mode-tag sea" title="造船出海，登上新岛屿得奖励分，先到 12 分">
-                    航海 · 群岛
+                  <span class="mode-tag sea" title={t('造船出海，登上新岛屿得奖励分，先到 12 分', 'Seafaring Archipelago · 12 VP')}>
+                    {t('航海 · 群岛', 'Archipelago')}
                   </span>
                 </Show>
                 <Show when={room().scenario === 'FogIslands'}>
-                  <span class="mode-tag sea" title="驶入迷雾翻开未知海域与岛屿，先到 12 分">
-                    航海 · 迷雾
+                  <span class="mode-tag sea" title={t('驶入迷雾翻开未知海域与岛屿，先到 12 分', 'Uncharted Fog Islands · 12 VP')}>
+                    {t('航海 · 迷雾', 'Fog Islands')}
                   </span>
                 </Show>
                 <Show when={room().scenario === 'FourIslands'}>
-                  <span class="mode-tag sea" title="四座主岛自由开局落子，跨海峡登陆新岛立得 +2 分，先到 13 分">
-                    四岛争霸
+                  <span class="mode-tag sea" title={t('四座主岛自由开局落子，跨海峡登陆新岛立得 +2 分，先到 13 分', 'Four Islands · 13 VP')}>
+                    {t('四岛争霸', 'Four Islands')}
                   </span>
                 </Show>
                 <Show when={room().scenario === 'Citadels'}>
-                  <span class="mode-tag citadel" title="商品、三系城邦升级与大都会、实体铁卫抵御黑帆舰队">
-                    城邦与铁卫
+                  <span class="mode-tag citadel" title={t('商品、三系城邦升级与大都会、实体铁卫抵御黑帆舰队', 'Citadels & Knights · 13 VP')}>
+                    {t('城邦与铁卫', 'Citadels')}
                   </span>
                 </Show>
                 <Show when={room().scenario === 'Fishermen'}>
-                  <span class="mode-tag sea" title="沿海渔场与荒漠内陆湖产鱼，兑换奇策与转交破旧皮靴">
-                    渔场与丰年
+                  <span class="mode-tag sea" title={t('沿海渔场与荒漠内陆湖产鱼，兑换奇策与转交破旧皮靴', 'Fishermen · 10 VP')}>
+                    {t('渔场与丰年', 'Fishermen')}
                   </span>
                 </Show>
                 <Show when={room().scenario === 'Caravans'}>
-                  <span class="mode-tag ranked" title="绿洲骆驼商队穿村加分与黄金河架桥积攒金币">
-                    骆驼商队
+                  <span class="mode-tag ranked" title={t('绿洲骆驼商队穿村加分与黄金河架桥积攒金币', 'Caravans & Bridges · 12 VP')}>
+                    {t('骆驼商队', 'Caravans')}
                   </span>
                 </Show>
                 <Show when={room().scenario === 'Explorers'}>
-                  <span class="mode-tag sea" title="推进海盗清剿、远洋渔运与香料盟约三大任务链，轮空补贴金币">
-                    探索与海盗
+                  <span class="mode-tag sea" title={t('推进海盗清剿、远洋渔运与香料盟约三大任务链，轮空补贴金币', 'Explorers & Pirates · 15 VP')}>
+                    {t('探索与海盗', 'Explorers')}
                   </span>
                 </Show>
                 <Show when={room().rules.victoryPoints !== null}>
-                  <span class="mode-tag">{room().rules.victoryPoints} 分获胜</span>
+                  <span class="mode-tag">{t(`${room().rules.victoryPoints} 分获胜`, `${room().rules.victoryPoints} VP`)}</span>
                 </Show>
                 <Show when={room().rules.friendlyRobber}>
-                  <span class="mode-tag" title="强盗不封锁 ≤2 分玩家">友好强盗</span>
+                  <span class="mode-tag" title={t('强盗不封锁 ≤2 分玩家', 'Protects players with <=2 VP')}>
+                    {t('友好强盗', 'Friendly Robber')}
+                  </span>
                 </Show>
                 <Show when={room().rules.eventDeck}>
-                  <span class="mode-tag" title="使用 36 张理论概率点数牌发点">均衡牌组</span>
+                  <span class="mode-tag" title={t('使用 36 张理论概率点数牌发点', '36-card balanced dice deck')}>
+                    {t('均衡牌组', '36-Card Deck')}
+                  </span>
                 </Show>
                 <Show when={room().seats.length > 4 && room().rules.pairedTurns}>
-                  <span class="mode-tag" title="隔 3 座位搭档执行副回合">双人搭档</span>
+                  <span class="mode-tag" title={t('隔 3 座位搭档执行副回合', 'Paired partner secondary turns')}>
+                    {t('双人搭档', 'Paired Turns')}
+                  </span>
                 </Show>
                 <Show when={room().rules.turnTimerSecs > 0}>
-                  <span class="mode-tag" title="超时自动代出一步">限时 {room().rules.turnTimerSecs}s</span>
+                  <span class="mode-tag" title={t('超时自动代出一步', 'AI acts once on timeout')}>
+                    {t(`限时 ${room().rules.turnTimerSecs}s`, `Timer ${room().rules.turnTimerSecs}s`)}
+                  </span>
                 </Show>
                 <Show when={room().rules.customMap}>
-                  <span class="mode-tag" title="本局使用 DIY 自定义地图">DIY 地图</span>
+                  <span class="mode-tag" title={t('本局使用 DIY 自定义地图', 'Using DIY custom map')}>
+                    {t('DIY 地图', 'DIY Map')}
+                  </span>
                   <Show when={isHost()}>
                     <button
                       class="ghost small"
                       onClick={() => c.send({ type: 'SetRules', value: { rules: { ...room().rules, customMap: null } } })}
                     >
-                      恢复随机图
+                      {t('恢复随机图', 'Reset Map')}
                     </button>
                   </Show>
                 </Show>
@@ -284,63 +316,84 @@ export function RoomLobby(props: {
 
               <Show when={isHost()}>
                 <details class="house-rules">
-                  <summary>修改房间房规与限时</summary>
+                  <summary>{t('修改房间房规与限时', 'Edit House Rules & Timer')}</summary>
                   <div class="rules-box">
                     <div class="field">
-                      <span>友好强盗</span>
+                      <span>{t('胜利分', 'Target VP')}</span>
+                      <div class="seg small">
+                        <button
+                          classList={{ on: room().rules.victoryPoints === null }}
+                          onClick={() => c.send({ type: 'SetRules', value: { rules: { ...room().rules, victoryPoints: null } } })}
+                        >
+                          {t('默认', 'Default')}
+                        </button>
+                        <For each={[8, 10, 12, 13, 15]}>
+                          {(vp) => (
+                            <button
+                              classList={{ on: room().rules.victoryPoints === vp }}
+                              onClick={() => c.send({ type: 'SetRules', value: { rules: { ...room().rules, victoryPoints: vp } } })}
+                            >
+                              {vp} {t('分', 'VP')}
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <span>{t('友好强盗', 'Friendly Robber')}</span>
                       <div class="seg small">
                         <button
                           classList={{ on: !room().rules.friendlyRobber }}
                           onClick={() => c.send({ type: 'SetRules', value: { rules: { ...room().rules, friendlyRobber: false } } })}
                         >
-                          标准
+                          {t('标准', 'Standard')}
                         </button>
                         <button
                           classList={{ on: room().rules.friendlyRobber }}
                           onClick={() => c.send({ type: 'SetRules', value: { rules: { ...room().rules, friendlyRobber: true } } })}
                         >
-                          开启
+                          {t('开启', 'On')}
                         </button>
                       </div>
                     </div>
                     <div class="field">
-                      <span>点数产生</span>
+                      <span>{t('点数产生', 'Dice')}</span>
                       <div class="seg small">
                         <button
                           classList={{ on: !room().rules.eventDeck }}
                           onClick={() => c.send({ type: 'SetRules', value: { rules: { ...room().rules, eventDeck: false } } })}
                         >
-                          标准双骰
+                          {t('标准双骰', 'Standard 2d6')}
                         </button>
                         <button
                           classList={{ on: room().rules.eventDeck }}
                           onClick={() => c.send({ type: 'SetRules', value: { rules: { ...room().rules, eventDeck: true } } })}
                         >
-                          36张均衡牌组
+                          {t('36张均衡牌组', '36-Card Deck')}
                         </button>
                       </div>
                     </div>
                     <Show when={room().seats.length > 4}>
                       <div class="field">
-                        <span>5–6人规则</span>
+                        <span>{t('5–6人规则', '5–6P Rule')}</span>
                         <div class="seg small">
                           <button
                             classList={{ on: !room().rules.pairedTurns }}
                             onClick={() => c.send({ type: 'SetRules', value: { rules: { ...room().rules, pairedTurns: false } } })}
                           >
-                            特殊建造
+                            {t('特殊建造', 'Special Build')}
                           </button>
                           <button
                             classList={{ on: room().rules.pairedTurns }}
                             onClick={() => c.send({ type: 'SetRules', value: { rules: { ...room().rules, pairedTurns: true } } })}
                           >
-                            双人搭档
+                            {t('双人搭档', 'Paired Turns')}
                           </button>
                         </div>
                       </div>
                     </Show>
                     <div class="field">
-                      <span>每步限时</span>
+                      <span>{t('每步限时', 'Timer')}</span>
                       <div class="seg small">
                         <For each={[0, 30, 60, 90]}>
                           {(secs) => (
@@ -348,7 +401,7 @@ export function RoomLobby(props: {
                               classList={{ on: room().rules.turnTimerSecs === secs }}
                               onClick={() => c.send({ type: 'SetRules', value: { rules: { ...room().rules, turnTimerSecs: secs } } })}
                             >
-                              {secs === 0 ? '不限' : `${secs}s`}
+                              {secs === 0 ? t('不限', 'Off') : `${secs}s`}
                             </button>
                           )}
                         </For>
@@ -371,22 +424,22 @@ export function RoomLobby(props: {
                         <Show when={s.type === 'Human' && s.value.rating}>
                           {(r) => <TierBadge tier={r().tier} rating={r().rating} />}
                         </Show>
-                        {i() === c.seat() ? '（你）' : ''}
-                        {i() === room().host ? ' · 房主' : ''}
+                        {i() === c.seat() ? t('（你）', ' (You)') : ''}
+                        {i() === room().host ? t(' · 房主', ' · Host') : ''}
                       </span>
                       <Show when={s.type === 'Human' && !(s as { value: { connected: boolean } }).value.connected}>
-                        <span class="presence off">离线</span>
+                        <span class="presence off">{t('离线', 'Off')}</span>
                       </Show>
                       <Show when={isHost() && s.type !== 'Human'}>
                         <div class="seg small">
                           <button classList={{ on: s.type === 'Open' }} onClick={() => c.send({ type: 'SetSeat', value: { seat: i(), bot: null } })}>
-                            空位
+                            {t('空位', 'Open')}
                           </button>
                           <button
                             classList={{ on: s.type === 'Bot' && s.value.level === 'Easy' }}
                             onClick={() => c.send({ type: 'SetSeat', value: { seat: i(), bot: 'Easy' } })}
                           >
-                            简单 AI
+                            {t('简单 AI', 'Easy AI')}
                           </button>
                           <button
                             classList={{ on: s.type === 'Bot' && s.value.level === 'Normal' }}
@@ -397,7 +450,7 @@ export function RoomLobby(props: {
                               })
                             }
                           >
-                            普通 AI
+                            {t('普通 AI', 'Normal AI')}
                           </button>
                           <button
                             classList={{ on: s.type === 'Bot' && s.value.level === 'Hard' }}
@@ -408,7 +461,7 @@ export function RoomLobby(props: {
                               })
                             }
                           >
-                            困难 AI
+                            {t('困难 AI', 'Hard AI')}
                           </button>
                         </div>
                         <Show when={s.type === 'Bot' && s.value.level !== 'Easy'}>
@@ -424,7 +477,7 @@ export function RoomLobby(props: {
                               padding: '3px 6px',
                             }}
                             value={s.type === 'Bot' ? s.value.persona : 'Balanced'}
-                            aria-label="AI 性格"
+                            aria-label={t('AI 性格', 'AI Persona')}
                             onChange={(e) => {
                               if (s.type !== 'Bot') return;
                               c.send({
@@ -434,7 +487,7 @@ export function RoomLobby(props: {
                             }}
                           >
                             <For each={PERSONA_LIST}>
-                              {(p) => <option value={p}>{PERSONA_NAME[p]}</option>}
+                              {(p) => <option value={p}>{t(PERSONA_NAME[p].zh, PERSONA_NAME[p].en)}</option>}
                             </For>
                           </select>
                         </Show>
@@ -444,8 +497,8 @@ export function RoomLobby(props: {
                           <Show
                             when={swapFrom() !== null}
                             fallback={
-                              <button class="ghost small" onClick={() => setSwapFrom(i())} title="调整座位先后手顺序">
-                                换座
+                              <button class="ghost small" onClick={() => setSwapFrom(i())} title={t('调整座位先后手顺序', 'Swap seat turn order')}>
+                                {t('换座', 'Swap')}
                               </button>
                             }
                           >
@@ -460,12 +513,12 @@ export function RoomLobby(props: {
                                     c.send({ type: 'SwapSeats', value: { a, b: i() } });
                                   }}
                                 >
-                                  换到此座
+                                  {t('换到此座', 'Move Here')}
                                 </button>
                               }
                             >
                               <button class="ghost small" onClick={() => setSwapFrom(null)}>
-                                取消
+                                {t('取消', 'Cancel')}
                               </button>
                             </Show>
                           </Show>
@@ -473,9 +526,9 @@ export function RoomLobby(props: {
                             <button
                               class="ghost small danger-text"
                               onClick={() => c.send({ type: 'KickSeat', value: { seat: i() } })}
-                              title="将该玩家移为观众并腾出座位"
+                              title={t('将该玩家移为观众并腾出座位', 'Move player to spectators')}
                             >
-                              踢出
+                              {t('踢出', 'Kick')}
                             </button>
                           </Show>
                         </div>
@@ -485,10 +538,10 @@ export function RoomLobby(props: {
                 </For>
               </ol>
               <Show when={room().spectators > 0}>
-                <p class="muted small">{room().spectators} 名观众</p>
+                <p class="muted small">{t(`${room().spectators} 名观众`, `${room().spectators} spectator(s)`)}</p>
               </Show>
               <Show when={c.seat() === null}>
-                <p class="muted">你当前为观众身份。</p>
+                <p class="muted">{t('你当前为观众身份。', 'You are currently spectating.')}</p>
               </Show>
 
               <div class="room-chat">
@@ -497,7 +550,7 @@ export function RoomLobby(props: {
                     <For each={chatLines()}>
                       {(line) => (
                         <li>
-                          <b>{line.name}：</b>
+                          <b>{line.name}{t('：', ': ')}</b>
                           <span>{line.text}</span>
                         </li>
                       )}
@@ -518,27 +571,27 @@ export function RoomLobby(props: {
                     class="grow"
                     value={chatText()}
                     maxLength={200}
-                    placeholder="房间准备聊天…"
+                    placeholder={t('房间准备聊天…', 'Room lobby chat…')}
                     onInput={(e) => setChatText(e.currentTarget.value)}
-                    aria-label="房间聊天"
+                    aria-label={t('房间聊天', 'Room chat')}
                   />
-                  <button type="submit">发送</button>
+                  <button type="submit">{t('发送', 'Send')}</button>
                 </form>
               </div>
 
               <div class="row lobby-actions">
                 <Show
                   when={isHost()}
-                  fallback={<p class="muted">等待房主开始游戏…</p>}
+                  fallback={<p class="muted">{t('等待房主开始游戏…', 'Waiting for host to start…')}</p>}
                 >
                   <button class="primary big" onClick={() => c.send({ type: 'Start' })}>
-                    开始游戏
+                    {t('开始游戏', 'Start Game')}
                   </button>
                   <Show when={room().seats.some((s) => s.type === 'Open')}>
-                    <span class="muted small">空位将由 AI 补上</span>
+                    <span class="muted small">{t('空位将由 AI 补上', 'Open seats will be filled by AI')}</span>
                   </Show>
                 </Show>
-                <button onClick={props.onLeave}>离开</button>
+                <button onClick={props.onLeave}>{t('离开', 'Leave')}</button>
               </div>
             </>
           )}

@@ -5,8 +5,9 @@ import { batch, createSignal } from 'solid-js';
 import { playForEvents, playTimerTick, playTradeOffer, playYourTurn } from '../audio/sound';
 import type { BoardRenderer, BoardData, Highlights, PickKind, TileHover } from '../board/BoardRenderer';
 import { emoteText, type ActiveBubble, type QuickEmoteKey } from '../components/QuickChatBar';
-import { topology as topologyOf } from '../engine';
-import type { Action, BoardInfo, ChatLine, CommoditySet, Event, LegalActions, PlayerView, QuickEmote, ResourceSet, Terrain } from '../generated/proto';
+import { EMPTY, topology as topologyOf } from '../engine';
+import type { Action, BoardInfo, ChatLine, Commodity, CommoditySet, Event, LegalActions, PlayerView, QuickEmote, ResourceSet, Terrain } from '../generated/proto';
+import { t } from '../i18n';
 import type { GameSource, SourceState } from './source';
 import { RESOURCES, describe, errorText } from './text';
 
@@ -45,6 +46,8 @@ export interface Flight {
   resource: number;
 }
 
+export type ExplorerSiteKind = 'pirateLair' | 'deepShoal' | 'spiceIsland';
+
 export interface TileHoverInfo {
   tile: number;
   clientX: number;
@@ -54,6 +57,10 @@ export interface TileHoverInfo {
   pips: number;
   hasRobber: boolean;
   hasPirate: boolean;
+  isFishLake: boolean;
+  commodity: Commodity | null;
+  givesCoin: boolean;
+  explorerSite: ExplorerSiteKind | null;
 }
 
 const TERRAINS: Terrain[] = ['Hills', 'Forest', 'Pasture', 'Fields', 'Mountains', 'Desert', 'Sea', 'Gold', 'Fog'];
@@ -100,6 +107,8 @@ export function createGame(source: GameSource, renderer: BoardRenderer) {
   const [tileHover, setTileHover] = createSignal<TileHoverInfo | null>(null);
   /** Unread chat messages since log drawer was last viewed. */
   const [unreadChat, setUnreadChat] = createSignal(0);
+  /** Whether `me` has executed or proposed any trade in this match (used by TutorialCoach). */
+  const [everTraded, setEverTraded] = createSignal(false);
   /** Active tabletop emote bubbles displayed beside seats. */
   const [bubbles, setBubbles] = createSignal<ActiveBubble[]>([]);
   let bubbleId = 0;
@@ -138,9 +147,33 @@ export function createGame(source: GameSource, renderer: BoardRenderer) {
   let toastTimer: number | undefined;
   let disposed = false;
 
-  const name = (seat: number) => (seat === me() && !source.replay ? '你' : source.seat(seat).name);
+  const name = (seat: number) => (seat === me() && !source.replay ? t('你', 'You') : source.seat(seat).name);
   const actions = () => legal().actions;
   const has = (type: Action['type']) => actions().some((a) => a.type === type);
+
+  const riverTiles = new Set<number>();
+  if (caravans && board.riverEdges?.length) {
+    for (let t = 0; t < board.terrain.length; t++) {
+      const corners = topology.tileVertices.slice(t * 6, t * 6 + 6);
+      if (
+        board.riverEdges.some((e) => {
+          const va = topology.edgeVertices[2 * e];
+          const vb = topology.edgeVertices[2 * e + 1];
+          return va !== undefined && vb !== undefined && corners.includes(va) && corners.includes(vb);
+        })
+      ) {
+        riverTiles.add(t);
+      }
+    }
+  }
+  const pirateLairsSet = new Set(board.pirateLairs ?? []);
+  const deepShoalsSet = new Set(board.deepShoals ?? []);
+  const spiceIslandsSet = new Set(board.spiceIslands ?? []);
+  const TERRAIN_COMMODITY: Partial<Record<Terrain, Commodity>> = {
+    Forest: 'Paper',
+    Pasture: 'Cloth',
+    Mountains: 'Coin',
+  };
 
   renderer.setBoard(board, topology);
   renderer.onPick = onPick;
@@ -153,15 +186,33 @@ export function createGame(source: GameSource, renderer: BoardRenderer) {
     const terrain = TERRAINS[tCode] ?? 'Desert';
     const num = board.numbers[h.tile] ?? 0;
     const v = view();
+    const isFishLake = fishermen && terrain === 'Desert';
+    const commodity = citadels ? (TERRAIN_COMMODITY[terrain] ?? null) : null;
+    const producesResOrGold = (tCode >= 0 && tCode <= 4) || terrain === 'Gold';
+    const givesCoin =
+      caravans && producesResOrGold && (terrain === 'Mountains' || terrain === 'Gold' || riverTiles.has(h.tile));
+    const explorerSite: ExplorerSiteKind | null = !explorers
+      ? null
+      : pirateLairsSet.has(h.tile)
+        ? 'pirateLair'
+        : deepShoalsSet.has(h.tile)
+          ? 'deepShoal'
+          : spiceIslandsSet.has(h.tile)
+            ? 'spiceIsland'
+            : null;
     setTileHover({
       tile: h.tile,
       clientX: h.clientX,
       clientY: h.clientY,
       terrain,
       number: num,
-      pips: PIPS[num] ?? 0,
+      pips: isFishLake ? 2 : (PIPS[num] ?? 0),
       hasRobber: v?.robber === h.tile && terrain !== 'Fog' && terrain !== 'Sea',
       hasPirate: v?.pirate === h.tile,
+      isFishLake,
+      commodity,
+      givesCoin,
+      explorerSite,
     });
   };
 
@@ -346,7 +397,7 @@ export function createGame(source: GameSource, renderer: BoardRenderer) {
     const l = legal();
     const action = l.actions.find(pred);
     if (!action) {
-      showToast('现在不能这样做');
+      showToast(t('现在不能这样做', 'Cannot do that right now'));
       return false;
     }
     return source.play(action, l);
@@ -471,7 +522,8 @@ export function createGame(source: GameSource, renderer: BoardRenderer) {
       (ev) => ev.type === 'BarbarianAdvanced' || ev.type === 'BarbariansRepelled' || ev.type === 'CityPillaged',
     );
     for (const e of events) {
-      const text = describe(e, name);
+      const pillagedRazed = e.type === 'CityPillaged' && v.buildings[e.value.vertex] === EMPTY;
+      const text = describe(e, name, { pillagedRazed, citadels });
       const seat = 'player' in e.value ? e.value.player : 'thief' in e.value ? e.value.thief : null;
       if (text) lines.push({ id: ++logId, text, seat });
       switch (e.type) {
@@ -502,19 +554,25 @@ export function createGame(source: GameSource, renderer: BoardRenderer) {
             if (r >= 0) launchFrom(e.value.player, ([0, 0, 0, 0, 0].map((_, i) => (i === r ? 1 : 0)) as ResourceSet), [e.value.tile]);
           }
           break;
+        case 'MaritimeTraded':
+        case 'GoodTraded':
+        case 'TradeProposed':
+        case 'TradeExecuted':
+          if (e.value.player === me()) setEverTraded(true);
+          break;
       }
     }
     if (lines.length) setLog((old) => [...old, ...lines].slice(-100));
   }
 
   function onChat(line: ChatLine) {
-    const who = line.seat === me() && me() !== null ? '你' : line.name;
+    const who = line.seat === me() && me() !== null ? t('你', 'You') : line.name;
     setLog((old) => [...old, { id: ++logId, text: line.text, seat: line.seat, chat: { name: who } }].slice(-100));
     if (line.seat !== me()) setUnreadChat((n) => n + 1);
   }
 
   function onQuickChat(q: { seat: number | null; name: string; emote: QuickEmote }) {
-    const who = q.seat === me() && me() !== null ? '你' : q.name;
+    const who = q.seat === me() && me() !== null ? t('你', 'You') : q.name;
     const key = q.emote as QuickEmoteKey;
     const text = emoteText(key);
     setLog((old) => [...old, { id: ++logId, text, seat: q.seat, chat: { name: who } }].slice(-100));
@@ -633,6 +691,7 @@ export function createGame(source: GameSource, renderer: BoardRenderer) {
     tileHover,
     unreadChat,
     clearUnreadChat: () => setUnreadChat(0),
+    everTraded,
     bubbles,
     quickChat: source.quickChat ? (emote: QuickEmote) => source.quickChat!(emote) : undefined,
     name,

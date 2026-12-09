@@ -16,14 +16,26 @@ use axum::extract::{RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use isle_core::Phase;
+use isle_core::{GameConfig, Phase, Scenario};
 use isle_proto::account::ApiError;
 use isle_proto::daily::{DailyLeaderboard, DailyScoreEntry, DailySubmitRequest};
-use isle_proto::net::clean_name;
+use isle_proto::net::{BotLevel, clean_name};
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
 use crate::auth::bearer;
+
+/// Rotating scenario pool matching `DAILY_SCENARIO_ROTATION` in `web/src/game/daily.ts`.
+pub const DAILY_SCENARIO_ROTATION: [Scenario; 8] = [
+    Scenario::Classic,
+    Scenario::Archipelago,
+    Scenario::FogIslands,
+    Scenario::FourIslands,
+    Scenario::Citadels,
+    Scenario::Fishermen,
+    Scenario::Caravans,
+    Scenario::Explorers,
+];
 
 /// Maximum request body size for `POST /api/daily` (full `ReplayRecord`).
 const MAX_DAILY_BODY: usize = 256 * 1024;
@@ -48,21 +60,87 @@ pub struct DailyArchive {
     by_date: Mutex<HashMap<String, Vec<StoredDailyEntry>>>,
 }
 
-/// Validates strict `YYYY-MM-DD` format (length 10).
-pub fn valid_date_key(s: &str) -> bool {
+fn parse_date_key(s: &str) -> Option<(i32, u8, u8)> {
     let b = s.as_bytes();
     if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
-        return false;
+        return None;
     }
     if !b[0..4].iter().all(u8::is_ascii_digit)
         || !b[5..7].iter().all(u8::is_ascii_digit)
         || !b[8..10].iter().all(u8::is_ascii_digit)
     {
-        return false;
+        return None;
     }
+    let year = std::str::from_utf8(&b[0..4]).ok()?.parse::<i32>().ok()?;
     let month = (b[5] - b'0') * 10 + (b[6] - b'0');
     let day = (b[8] - b'0') * 10 + (b[9] - b'0');
-    (1..=12).contains(&month) && (1..=31).contains(&day)
+    let is_leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    (1..=max_day).contains(&day).then_some((year, month, day))
+}
+
+/// Validates strict calendar `YYYY-MM-DD` format (length 10).
+pub fn valid_date_key(s: &str) -> bool {
+    parse_date_key(s).is_some()
+}
+
+/// Proleptic Gregorian days since `1970-01-01` (`Math.floor(Date.UTC(y, m - 1, d) / 86_400_000)`).
+fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
+    let y = year as i64 - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+/// Deterministic 31-bit seed matching `hashDailyKey(dateKey)` in `web/src/game/daily.ts`.
+pub fn daily_seed(date_key: &str) -> u64 {
+    let mut h: u32 = 0x811c_9dc5;
+    for &b in b"isle-daily:".iter().chain(date_key.as_bytes()) {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xc2b2_ae35);
+    h ^= h >> 16;
+    let s = h >> 1;
+    if s == 0 { 1 } else { s as u64 }
+}
+
+/// Canonical `(seed, config, bot_level)` expected for `date_key`'s global Daily Challenge.
+pub fn expected_daily_spec(date_key: &str) -> Option<(u64, GameConfig, BotLevel)> {
+    let (year, month, day) = parse_date_key(date_key)?;
+    let epoch_day = days_from_civil(year, month, day);
+    let dow = (epoch_day + 4).rem_euclid(7); // 0 = Sun .. 6 = Sat
+    let is_weekend = dow == 0 || dow == 6;
+    let rot_idx = epoch_day.rem_euclid(DAILY_SCENARIO_ROTATION.len() as i64) as usize;
+    let scenario = DAILY_SCENARIO_ROTATION[rot_idx];
+    let config = GameConfig {
+        num_players: 4,
+        victory_points: scenario.victory_points(),
+        balanced_board: true,
+        scenario,
+        friendly_robber: true,
+        paired_turns: false,
+        event_deck: true,
+        custom_map: None,
+    };
+    let bot_level = if is_weekend {
+        BotLevel::Hard
+    } else {
+        BotLevel::Normal
+    };
+    Some((daily_seed(date_key), config, bot_level))
 }
 
 fn cmp_entries(a: &StoredDailyEntry, b: &StoredDailyEntry) -> Ordering {
@@ -231,11 +309,23 @@ async fn post_daily(
     let Ok(submit) = serde_json::from_slice::<DailySubmitRequest>(&body) else {
         return json_err(StatusCode::BAD_REQUEST, "BadRequest");
     };
-    if !valid_date_key(&submit.date_key) {
+    let Some((expected_seed, expected_config, expected_bot)) =
+        expected_daily_spec(&submit.date_key)
+    else {
         return json_err(StatusCode::BAD_REQUEST, "BadDate");
-    }
-    if submit.seat as usize >= submit.replay.config.num_players as usize {
+    };
+    if submit.seat != 0 {
         return json_err(StatusCode::BAD_REQUEST, "InvalidSeat");
+    }
+    if submit.replay.seed != expected_seed.to_string()
+        || submit.replay.config != expected_config
+        || submit.replay.players.len() != expected_config.num_players as usize
+        || submit.replay.players[0].bot.is_some()
+        || submit.replay.players[1..]
+            .iter()
+            .any(|p| p.bot != Some(expected_bot))
+    {
+        return json_err(StatusCode::BAD_REQUEST, "DailyMismatch");
     }
     let replay = submit.replay;
     let verified = tokio::task::spawn_blocking(move || {
@@ -292,4 +382,35 @@ async fn post_daily(
         )
         .await;
     json_ok(&board)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_seed_and_rotation_match_web_client() {
+        // Verified against `getDailyChallenge()` in `web/src/game/daily.ts`:
+        // 2026-11-28 is Saturday (weekend -> Hard MCTS), epochDay = 20785, 20785 % 8 = 1 (Archipelago, 12 VP).
+        let (seed, cfg, bot) = expected_daily_spec("2026-11-28").unwrap();
+        assert_eq!(seed, 1_149_929_613);
+        assert_eq!(cfg.scenario, Scenario::Archipelago);
+        assert_eq!(cfg.victory_points, 12);
+        assert_eq!(cfg.num_players, 4);
+        assert!(cfg.friendly_robber);
+        assert!(cfg.event_deck);
+        assert_eq!(bot, BotLevel::Hard);
+
+        // 2026-12-09 is Wednesday (weekday -> Normal Greedy), epochDay = 20796, 20796 % 8 = 4 (Citadels, 13 VP).
+        let (seed2, cfg2, bot2) = expected_daily_spec("2026-12-09").unwrap();
+        assert_eq!(seed2, 2_025_597_728);
+        assert_eq!(cfg2.scenario, Scenario::Citadels);
+        assert_eq!(cfg2.victory_points, 13);
+        assert_eq!(bot2, BotLevel::Normal);
+
+        // Leap year validation.
+        assert!(valid_date_key("2024-02-29"));
+        assert!(!valid_date_key("2026-02-29"));
+        assert!(!valid_date_key("2026-04-31"));
+    }
 }
