@@ -1462,7 +1462,7 @@ export class BoardRenderer {
   private tileRotorGroups: RotorGroup[] = [];
   private tileSmokeSpots: SmokeSourceSpot[] = [];
   private pastureSheep: THREE.InstancedMesh | null = null;
-  private pastureSheepGait: THREE.InstancedBufferAttribute | null = null;
+  private pastureSheepInstBuf: THREE.InstancedInterleavedBuffer | null = null;
   private pastureSheepSpots: PastureSheepSpot[] = [];
   private mountainCarts: LayeredBatch | null = null;
   private mountainCartSpots: MountainCartSpot[] = [];
@@ -3004,7 +3004,7 @@ export class BoardRenderer {
     this.tileRotorGroups = [];
     this.tileSmokeSpots = [];
     this.pastureSheep = null;
-    this.pastureSheepGait = null;
+    this.pastureSheepInstBuf = null;
     this.pastureSheepSpots = [];
     this.mountainCarts = null;
     this.mountainCartSpots = [];
@@ -3076,14 +3076,15 @@ export class BoardRenderer {
         if (code === 2 && tileEntry.sheep && tileEntry.sheepArcs?.length) {
           const sheepCap = matching.length * tileEntry.sheepArcs.length;
           const sheepGeo = tileEntry.sheep.clone();
-          const gaitAttr = new THREE.InstancedBufferAttribute(new Float32Array(sheepCap * 4), 4);
-          gaitAttr.setUsage(THREE.DynamicDrawUsage);
-          sheepGeo.setAttribute('aSheepGait', gaitAttr);
+          const instBuf = new THREE.InstancedInterleavedBuffer(new Float32Array(sheepCap * 8), 8, 1);
+          instBuf.setUsage(THREE.DynamicDrawUsage);
+          sheepGeo.setAttribute('aSheepGait', new THREE.InterleavedBufferAttribute(instBuf, 4, 0));
+          sheepGeo.setAttribute('aSheepXform', new THREE.InterleavedBufferAttribute(instBuf, 4, 4));
           sheepMesh = this.instanced(sheepGeo, this.glbSheepMaterial, sheepCap);
           this.board.add(sheepMesh);
           this.disposables.push(sheepGeo, sheepMesh);
           this.pastureSheep = sheepMesh;
-          this.pastureSheepGait = gaitAttr;
+          this.pastureSheepInstBuf = instBuf;
         }
 
         const cartBatch =
@@ -4095,15 +4096,22 @@ export class BoardRenderer {
         const wx = sp.cx + lx * cosY + lz * sinY;
         const wz = sp.cz - lx * sinY + lz * cosY;
 
-        if (this.pastureSheepGait) {
-          this.pastureSheepGait.setXYZW(idx, st.phi, st.runEnv, st.bmix, st.turnSigned);
+        const totalYaw = sp.tileYaw + angBl + st.yawOff;
+        if (this.pastureSheepInstBuf) {
+          const arr = this.pastureSheepInstBuf.array as Float32Array;
+          const o = idx * 8;
+          arr[o] = st.phi;
+          arr[o + 1] = st.runEnv;
+          arr[o + 2] = st.bmix;
+          arr[o + 3] = st.turnSigned;
+          arr[o + 4] = st.pitch;
+          arr[o + 5] = totalYaw;
+          arr[o + 6] = arc.scale;
+          arr[o + 7] = 0;
         }
-        euler.set(st.pitch, sp.tileYaw + angBl + st.yawOff, 0, 'YXZ');
-        qSub.setFromEuler(euler);
-        s.set(arc.scale, arc.scale, arc.scale);
-        this.pastureSheep!.setMatrixAt(idx, m.compose(p.set(wx, baseY + st.hopY, wz), qSub, s));
+        this.pastureSheep!.setMatrixAt(idx, m.makeTranslation(wx, baseY + st.hopY, wz));
       });
-      if (this.pastureSheepGait) this.pastureSheepGait.needsUpdate = true;
+      if (this.pastureSheepInstBuf) this.pastureSheepInstBuf.needsUpdate = true;
       this.commit(this.pastureSheep, this.pastureSheepSpots.length);
     }
 

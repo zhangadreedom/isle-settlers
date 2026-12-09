@@ -1,5 +1,19 @@
 import * as THREE from 'three/webgpu';
-import { Fn, abs, attribute, clamp, cos, max, normalLocal, positionLocal, pow, sin, vec3 } from 'three/tsl';
+import {
+  Fn,
+  abs,
+  attribute,
+  clamp,
+  cos,
+  max,
+  normalGeometry,
+  normalLocal,
+  positionGeometry,
+  positionLocal,
+  sin,
+  step,
+  vec3,
+} from 'three/tsl';
 import type { SheepArcSpec } from './models';
 
 // Exact Three.js Y-up local sheep joint pivots (converted from Blender Z-up SHEEP_JOINTS: (x, z, -y))
@@ -109,20 +123,25 @@ export function attachSheepSkinAttributes(geom: THREE.BufferGeometry): void {
     W = nxt;
   }
 
-  const aUp = new Float32Array(n * 4);
-  const aLo = new Float32Array(n * 4);
-  const aEx = new Float32Array(n * 4);
+  // Interleave [aSheepUp (vec4), aSheepLoEx (vec4)] into ONE vertex buffer (well within WebGPU's 8-buffer limit)
+  const skinStride = 8;
+  const skinBuf = new THREE.InterleavedBuffer(new Float32Array(n * skinStride), skinStride);
   for (let i = 0; i < n; i++) {
     const u = vertToNode[i];
     const o = u * 10;
-    const i4 = i * 4;
-    aUp[i4] = W[o]; aUp[i4 + 1] = W[o + 1]; aUp[i4 + 2] = W[o + 2]; aUp[i4 + 3] = W[o + 3];
-    aLo[i4] = W[o + 4]; aLo[i4 + 1] = W[o + 5]; aLo[i4 + 2] = W[o + 6]; aLo[i4 + 3] = W[o + 7];
-    aEx[i4] = W[o + 8]; aEx[i4 + 1] = W[o + 9]; aEx[i4 + 2] = bellW[u]; aEx[i4 + 3] = spineS[u];
+    const base = i * skinStride;
+    skinBuf.array[base] = W[o];
+    skinBuf.array[base + 1] = W[o + 1];
+    skinBuf.array[base + 2] = W[o + 2];
+    skinBuf.array[base + 3] = W[o + 3];
+    // Lower legs are 4 spatially disjoint tubes (routed by sign of x, z in shader); bell is flagged via > 1.5
+    skinBuf.array[base + 4] = W[o + 4] + W[o + 5] + W[o + 6] + W[o + 7];
+    skinBuf.array[base + 5] = W[o + 8];
+    skinBuf.array[base + 6] = W[o + 9];
+    skinBuf.array[base + 7] = bellW[u] > 0.5 ? 2.0 : spineS[u];
   }
-  geom.setAttribute('aSheepUp', new THREE.Float32BufferAttribute(aUp, 4));
-  geom.setAttribute('aSheepLo', new THREE.Float32BufferAttribute(aLo, 4));
-  geom.setAttribute('aSheepEx', new THREE.Float32BufferAttribute(aEx, 4));
+  geom.setAttribute('aSheepUp', new THREE.InterleavedBufferAttribute(skinBuf, 4, 0));
+  geom.setAttribute('aSheepLoEx', new THREE.InterleavedBufferAttribute(skinBuf, 4, 4));
 }
 
 export function createSheepNodeMaterial(): THREE.MeshStandardNodeMaterial {
@@ -154,10 +173,12 @@ export function createSheepNodeMaterial(): THREE.MeshStandardNodeMaterial {
     const legPair = (phB: FloatNode, phT: FloatNode, kFold: number, turnSign: number) => {
       const sw = sin(phB).mul(bmix).add(sin(phT).mul(bmix.oneMinus()));
       const vel = cos(phB).mul(bmix).add(cos(phT).mul(bmix.oneMinus()));
+      const vPos = clamp(vel, 0.0, 1.0);
+      // Polynomial knee-tuck curve (replaces pow(0, 0.78) which is undefined/NaN in WGSL on mobile GPUs!)
+      const tuck = vPos.mul(vPos.mul(-0.22).add(1.22));
       const tPh = turnSign > 0 ? phi : phi.add(Math.PI);
       const up = amp.mul(sw).add(turnEnv.mul(0.46).mul(sin(tPh)));
-      const lo = pow(max(vel, 0.0), 0.78).mul(-kFold).mul(runEnv)
-        .add(max(cos(tPh), 0.0).mul(-0.72).mul(turnEnv));
+      const lo = tuck.mul(-kFold).mul(runEnv).add(max(cos(tPh), 0.0).mul(-0.72).mul(turnEnv));
       return [up, lo] as const;
     };
     const [flU, flL] = legPair(phi.sub(0.52), phi, 1.12, 1);
@@ -172,19 +193,38 @@ export function createSheepNodeMaterial(): THREE.MeshStandardNodeMaterial {
     return { flU, flL, frU, frL, blU, blL, brU, brL, headRx, headRy, tailRx, bellRx, spArch };
   };
 
+  // NOTE: In Three.js NodeMaterial.setupPosition, `instancedMesh` runs BEFORE `positionNode`.
+  // `instanceMatrix` stores pure world translation `(wx, wy, wz)`, so `positionLocal - positionGeometry`
+  // is the exact instance world origin while `positionGeometry` & `normalGeometry` stay in pure sheep space!
   mat.positionNode = Fn(() => {
-    const p = positionLocal;
+    const p0 = positionGeometry;
+    const n0 = normalGeometry;
+    const worldOrigin = positionLocal.sub(p0);
+
     const wUp = attribute<'vec4'>('aSheepUp', 'vec4');
-    const wLo = attribute<'vec4'>('aSheepLo', 'vec4');
-    const wEx = attribute<'vec4'>('aSheepEx', 'vec4');
+    const wLoEx = attribute<'vec4'>('aSheepLoEx', 'vec4');
+    const xform = attribute<'vec4'>('aSheepXform', 'vec4');
     const a = computeAngles(attribute<'vec4'>('aSheepGait', 'vec4'));
+
+    const isRight = step(0.0, p0.x);
+    const isLeft = isRight.oneMinus();
+    const isBack = step(0.0, p0.z);
+    const isFront = isBack.oneMinus();
+    const wLoFL = wLoEx.x.mul(isLeft).mul(isFront);
+    const wLoFR = wLoEx.x.mul(isRight).mul(isFront);
+    const wLoBL = wLoEx.x.mul(isLeft).mul(isBack);
+    const wLoBR = wLoEx.x.mul(isRight).mul(isBack);
+    const wHead = wLoEx.y;
+    const wTail = wLoEx.z;
+    const wBell = step(1.5, wLoEx.w);
+    const spineS = wLoEx.w.mul(wBell.oneMinus());
 
     const fk2 = (hip: readonly [number, number, number], knee: readonly [number, number, number],
       wu: FloatNode, wl: FloatNode, au: FloatNode, al: FloatNode): Vec3Node => {
       const hp = vec3(hip[0], hip[1], hip[2]);
       const kp = vec3(knee[0], knee[1], knee[2]);
-      const rk = p.sub(kp);
-      const dHip = hp.add(rxVec(p.sub(hp), au)).sub(p).mul(wu);
+      const rk = p0.sub(kp);
+      const dHip = hp.add(rxVec(p0.sub(hp), au)).sub(p0).mul(wu);
       const dKnee = rxVec(rk, au.add(al)).sub(rxVec(rk, au)).mul(wl);
       return dHip.add(dKnee);
     };
@@ -192,32 +232,28 @@ export function createSheepNodeMaterial(): THREE.MeshStandardNodeMaterial {
     const pHead = vec3(PIV_HEAD[0], PIV_HEAD[1], PIV_HEAD[2]);
     const pTail = vec3(PIV_TAIL[0], PIV_TAIL[1], PIV_TAIL[2]);
     const pBell = vec3(PIV_BELL[0], PIV_BELL[1], PIV_BELL[2]);
-    const dHead = pHead.add(ryVec(rxVec(p.sub(pHead), a.headRx), a.headRy)).sub(p).mul(wEx.x);
-    const dTail = pTail.add(rxVec(p.sub(pTail), a.tailRx)).sub(p).mul(wEx.y);
-    const dBell = pBell.add(rxVec(p.sub(pBell), a.bellRx)).sub(p).mul(wEx.z);
-    const torsoMask = clamp(wUp.x.add(wUp.y).add(wUp.z).add(wUp.w).add(wEx.z).oneMinus(), 0.0, 1.0);
-    const dSpine = vec3(0.0, a.spArch.mul(wEx.w.mul(wEx.w).oneMinus()).mul(torsoMask), 0.0);
+    const dHead = pHead.add(ryVec(rxVec(p0.sub(pHead), a.headRx), a.headRy)).sub(p0).mul(wHead);
+    const dTail = pTail.add(rxVec(p0.sub(pTail), a.tailRx)).sub(p0).mul(wTail);
+    const dBell = pBell.add(rxVec(p0.sub(pBell), a.bellRx)).sub(p0).mul(wBell);
+    const torsoMask = clamp(wUp.x.add(wUp.y).add(wUp.z).add(wUp.w).add(wBell).oneMinus(), 0.0, 1.0);
+    const dSpine = vec3(0.0, a.spArch.mul(spineS.mul(spineS).oneMinus()).mul(torsoMask), 0.0);
 
-    return p
-      .add(fk2(HIP_FL, KNEE_FL, wUp.x, wLo.x, a.flU, a.flL))
-      .add(fk2(HIP_FR, KNEE_FR, wUp.y, wLo.y, a.frU, a.frL))
-      .add(fk2(HIP_BL, KNEE_BL, wUp.z, wLo.z, a.blU, a.blL))
-      .add(fk2(HIP_BR, KNEE_BR, wUp.w, wLo.w, a.brU, a.brL))
+    const pDef = p0
+      .add(fk2(HIP_FL, KNEE_FL, wUp.x, wLoFL, a.flU, a.flL))
+      .add(fk2(HIP_FR, KNEE_FR, wUp.y, wLoFR, a.frU, a.frL))
+      .add(fk2(HIP_BL, KNEE_BL, wUp.z, wLoBL, a.blU, a.blL))
+      .add(fk2(HIP_BR, KNEE_BR, wUp.w, wLoBR, a.brU, a.brL))
       .add(dHead).add(dTail).add(dBell).add(dSpine);
-  })();
 
-  mat.normalNode = Fn(() => {
-    const nrm = normalLocal;
-    const wUp = attribute<'vec4'>('aSheepUp', 'vec4');
-    const wLo = attribute<'vec4'>('aSheepLo', 'vec4');
-    const wEx = attribute<'vec4'>('aSheepEx', 'vec4');
-    const a = computeAngles(attribute<'vec4'>('aSheepGait', 'vec4'));
-    const totRx = wUp.x.mul(a.flU).add(wLo.x.mul(a.flL))
-      .add(wUp.y.mul(a.frU)).add(wLo.y.mul(a.frL))
-      .add(wUp.z.mul(a.blU)).add(wLo.z.mul(a.blL))
-      .add(wUp.w.mul(a.brU)).add(wLo.w.mul(a.brL))
-      .add(wEx.x.mul(a.headRx)).add(wEx.y.mul(a.tailRx)).add(wEx.z.mul(a.bellRx));
-    return ryVec(rxVec(nrm, totRx), wEx.x.mul(a.headRy)).normalize();
+    const totRx = wUp.x.mul(a.flU).add(wLoFL.mul(a.flL))
+      .add(wUp.y.mul(a.frU)).add(wLoFR.mul(a.frL))
+      .add(wUp.z.mul(a.blU)).add(wLoBL.mul(a.blL))
+      .add(wUp.w.mul(a.brU)).add(wLoBR.mul(a.brL))
+      .add(wHead.mul(a.headRx)).add(wTail.mul(a.tailRx)).add(wBell.mul(a.bellRx));
+    const nDef = ryVec(rxVec(n0, totRx), wHead.mul(a.headRy));
+    normalLocal.assign(ryVec(rxVec(nDef, xform.x), xform.y));
+
+    return worldOrigin.add(ryVec(rxVec(pDef.mul(xform.z), xform.x), xform.y));
   })();
 
   return mat;
