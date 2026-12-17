@@ -1582,7 +1582,7 @@ export function PostGameStats(props: {
                                 <SeatDot seat={econ.seat} />
                                 <span>{props.name(econ.seat)}</span>
                                 <Show when={econ.barbarianPoints > 0}>
-                                  <span class="badge" title={t('击退黑帆独得卫城分', 'Defender of Catan VP')}>
+                                  <span class="badge" title={t('击退黑帆独得卫城分', 'Defender of the Isles VP')}>
                                     {t(`+${econ.barbarianPoints}卫`, `+${econ.barbarianPoints}Def`)}
                                   </span>
                                 </Show>

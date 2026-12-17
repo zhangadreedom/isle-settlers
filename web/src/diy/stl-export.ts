@@ -3,7 +3,7 @@ import type { Terrain } from '../generated/proto';
 import type { DraftMap } from './custom-map';
 
 export interface StlExportOptions {
-  /** Outer hex side length in mm (official Catan = 45.6 mm). */
+  /** Outer hex side length in mm (default 45.6 mm, a common retail hex-tile size). */
   hexSideMm: number;
   /** Base tile thickness in mm (default 6.0 mm). */
   baseHeightMm: number;
