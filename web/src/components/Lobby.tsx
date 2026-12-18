@@ -383,7 +383,7 @@ export function Lobby(props: {
             </div>
             <p class="onboarding-desc">
               {t(
-                '第一次接触卡坦类桌游？跟随 6 步互动引导边玩边学选点建村、港口换牌与冲分技巧。',
+                '第一次玩岛屿开拓类桌游？跟随 6 步互动引导边玩边学选点建村、港口换牌与冲分技巧。',
                 'First time playing? Learn high-yield placement, trading, and winning in a guided 6-step match.',
               )}
             </p>

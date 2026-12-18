@@ -768,7 +768,7 @@ export function IncomingTrade(props: { game: Game }) {
   );
 }
 
-/** Fishermen of Catan: spend 2..7 fish tokens or pass the Old Boot. */
+/** Fishermen expansion: spend 2..7 fish tokens or pass the Old Boot. */
 export function FishMarketModal(props: { game: Game; onClose: () => void }) {
   const g = props.game;
   const fish = () => (g.me !== null ? g.view().players[g.me]?.fishCount ?? 0 : 0);

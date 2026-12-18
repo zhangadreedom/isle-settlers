@@ -148,7 +148,7 @@ pub enum Scenario {
     FogIslands,
     /// Citadels (Cities & Knights): commodities, city tracks, knights and barbarian raids, 2–6 players.
     Citadels,
-    /// Fishermen of Catan: coastal fishing grounds, trout lake, fish tokens and the Old Boot, 2–6 players.
+    /// Fishermen expansion: coastal fishing grounds, trout lake, fish tokens and the Old Boot, 2–6 players.
     Fishermen,
     /// Caravans & Golden River: oasis, golden river, bridges, camel caravans and gold coins, 2–6 players.
     Caravans,
