@@ -905,16 +905,39 @@ async fn house_rules_and_citadels_and_six_player_seafaring_rooms() {
         fish_host.view.as_ref().unwrap().dice_deck_left,
         Some(isle_core::DICE_DECK_SIZE as u8)
     );
-    let fish_host = timeout(Duration::from_secs(120), play_to_end(fish_host))
-        .await
-        .expect("fishermen game timed out");
-    assert!(fish_host.game_over());
-    assert!(
-        fish_host
+    // The room's seed comes from OS randomness, so a single game can end
+    // without anyone catching a fish: about 1 in 200 bot games never has a
+    // building on a fishing ground (or the trout lake) when its number is
+    // rolled. Fish production itself is covered deterministically in
+    // `isle-core/tests/fishermen.rs`; here we only check that `FishCaught`
+    // reaches the client, so play up to 3 games (immediate rematches, each
+    // with a fresh seed) and stop at the first one that catches fish.
+    const MAX_FISH_GAMES: usize = 3;
+    let mut fish_host = fish_host;
+    let mut caught = false;
+    for game in 1..=MAX_FISH_GAMES {
+        if game > 1 {
+            fish_host.view = None;
+            fish_host.send(&ClientMsg::Rematch { immediate: true }).await;
+            fish_host
+                .until(|c| c.view.as_ref().is_some_and(|v| v.winner.is_none()))
+                .await;
+        }
+        fish_host = timeout(Duration::from_secs(120), play_to_end(fish_host))
+            .await
+            .expect("fishermen game timed out");
+        assert!(fish_host.game_over());
+        caught = fish_host
             .events
             .iter()
-            .any(|e| matches!(e, Event::FishCaught { .. })),
-        "expected FishCaught events in Fishermen room"
+            .any(|e| matches!(e, Event::FishCaught { .. }));
+        if caught {
+            break;
+        }
+    }
+    assert!(
+        caught,
+        "expected FishCaught events in Fishermen room within {MAX_FISH_GAMES} games"
     );
 
     server.stop().await;
