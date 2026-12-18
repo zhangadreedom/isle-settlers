@@ -257,13 +257,13 @@ export function RoomLobby(props: {
                   </span>
                 </Show>
                 <Show when={room().scenario === 'Citadels'}>
-                  <span class="mode-tag citadel" title={t('商品、三系城邦升级与大都会、实体铁卫抵御黑帆舰队', 'Citadels & Knights · 13 VP')}>
-                    {t('城邦与铁卫', 'Citadels')}
+                  <span class="mode-tag citadel" title={t('商品、三系城邦升级与大都会、实体铁卫抵御黑帆舰队', 'City-States & Ironguard · 13 VP')}>
+                    {t('城邦与铁卫', 'City-States')}
                   </span>
                 </Show>
                 <Show when={room().scenario === 'Fishermen'}>
-                  <span class="mode-tag sea" title={t('沿海渔场与荒漠内陆湖产鱼，兑换奇策与转交破旧皮靴', 'Fishermen · 10 VP')}>
-                    {t('渔场与丰年', 'Fishermen')}
+                  <span class="mode-tag sea" title={t('沿海渔场与荒漠内陆湖产鱼，兑换奇策与转交破旧皮靴', 'Fisheries & Plenty · 10 VP')}>
+                    {t('渔场与丰年', 'Fisheries')}
                   </span>
                 </Show>
                 <Show when={room().scenario === 'Caravans'}>
@@ -272,8 +272,8 @@ export function RoomLobby(props: {
                   </span>
                 </Show>
                 <Show when={room().scenario === 'Explorers'}>
-                  <span class="mode-tag sea" title={t('推进海盗清剿、远洋渔运与香料盟约三大任务链，轮空补贴金币', 'Explorers & Pirates · 15 VP')}>
-                    {t('探索与海盗', 'Explorers')}
+                  <span class="mode-tag sea" title={t('推进海盗清剿、远洋渔运与香料盟约三大任务链，轮空补贴金币', 'Far Seas Pacts · 15 VP')}>
+                    {t('远洋盟约', 'Far Seas')}
                   </span>
                 </Show>
                 <Show when={room().rules.victoryPoints !== null}>

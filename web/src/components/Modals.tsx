@@ -916,7 +916,7 @@ export function FishMarketModal(props: { game: Game; onClose: () => void }) {
   );
 }
 
-/** Caravans & Rivers: spend 2 gold coins to buy any 1 resource from the bank. */
+/** Caravans scenario: spend 2 gold coins to buy any 1 resource from the bank. */
 export function CoinMarketModal(props: { game: Game; onClose: () => void }) {
   const g = props.game;
   const coins = () => (g.me !== null ? g.view().players[g.me]?.coins ?? 0 : 0);
@@ -984,7 +984,7 @@ const EXPLORER_MISSIONS = [
   },
 ] as const;
 
-/** Explorers & Pirates: three 3-step maritime mission tracks and Champion crowns. */
+/** Far Seas Pacts (Explorers scenario): three 3-step maritime mission tracks and Champion crowns. */
 export function ExplorersModal(props: { game: Game; onClose: () => void }) {
   const g = props.game;
   const progress = () => (g.me !== null ? g.view().players[g.me]?.explorerMissions ?? [0, 0, 0] : [0, 0, 0]);
@@ -1005,7 +1005,7 @@ export function ExplorersModal(props: { game: Game; onClose: () => void }) {
   };
 
   return (
-    <Modal title={t('远洋任务总览（探索者与海盗）', 'Maritime Missions (Explorers & Pirates)')} onClose={props.onClose} wide>
+    <Modal title={t('远洋任务总览（远洋盟约）', 'Maritime Missions (Far Seas Pacts)')} onClose={props.onClose} wide>
       <p class="muted small">
         {t(
           '每推进 1 阶任务立即获得 +1 胜利分 与金币奖励；每次非 7 点掷骰轮空自动补贴 +1 金币（满 2 币可在钱庄购任意资源）。',

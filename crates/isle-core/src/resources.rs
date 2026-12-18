@@ -96,7 +96,7 @@ impl Terrain {
     }
 }
 
-/// Refined urban goods produced by cities in Citadels (Cities & Knights) mode.
+/// Refined urban goods produced by cities in Citadels (City-States & Ironguard) mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
