@@ -456,7 +456,7 @@ function describeTurningPoint(pt: TurningPointInfo): {
             ),
         takeaway: t(
           'AI 锦囊：航海与迷雾剧本中，尽早配置木羊造船出海，外岛 +2 分往往比内陆苦争更高效。',
-          'AI Tip: Pair Lumber + Wool early in Seafarers scenarios — +2 VP outer islands accelerate victory.',
+          'AI Tip: Pair Lumber + Wool early in Voyages scenarios — +2 VP outer islands accelerate victory.',
         ),
       };
 

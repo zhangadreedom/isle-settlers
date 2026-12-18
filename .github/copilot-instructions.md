@@ -2,7 +2,7 @@
 
 ## 项目架构概览
 
-- `crates/isle-core`：Rust 核心桌游规则状态机与 AI（支持经典、5–6 人扩展、航海家、城邦与铁卫、商队与桥梁、海疆渔夫、探索者与海盗等剧本），游戏业务规则见 `docs/rules.md`。
+- `crates/isle-core`：Rust 核心桌游规则状态机与 AI（支持经典、5–6 人扩展、航海、城邦与铁卫、商队与桥梁、渔场与丰年、远洋盟约等剧本），游戏业务规则见 `docs/rules.md`。
 - `crates/isle-server` / `crates/isle-wasm`：联机服务端与前端本地/推演共用的 WASM 引擎。
 - `web/`：SolidJS + Three.js（WebGPU 优先，`?renderer=webgl` WebGL2 回退，以及 `pnpm build:embed` 单文件离线包）3D 棋盘客户端，核心渲染器位于 `web/src/board/BoardRenderer.ts` 与 `web/src/board/models.ts`。
 

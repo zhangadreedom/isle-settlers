@@ -151,7 +151,7 @@ pub struct KnightView {
     pub promoted: bool,
 }
 
-/// Public Citadels (Cities & Knights) board state.
+/// Public Citadels (City-States & Ironguard) board state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]

@@ -104,7 +104,7 @@ const SCENARIO_TABS: readonly ScenarioRuleTab[] = [
   {
     id: 'Citadels',
     labelZh: '城邦与铁卫',
-    labelEn: 'Citadels',
+    labelEn: 'City-States',
     vp: 13,
     taglineZh: '商品科技、大都会与黑帆入侵 · 默认 13 分获胜（支持 2–6 人）',
     taglineEn: 'Commodities, Metropolises & Black Sail Raids · Default 13 VP to win (2–6 players)',
@@ -124,7 +124,7 @@ const SCENARIO_TABS: readonly ScenarioRuleTab[] = [
   {
     id: 'Fishermen',
     labelZh: '渔场与丰年',
-    labelEn: 'Fishermen',
+    labelEn: 'Fisheries',
     vp: 10,
     taglineZh: '沿海渔场、内陆丰饶湖与破旧皮靴 · 默认 10 分获胜（支持 2–6 人）',
     taglineEn: 'Coastal Fisheries, Trout Lake & The Old Boot · Default 10 VP to win (2–6 players)',
@@ -159,8 +159,8 @@ const SCENARIO_TABS: readonly ScenarioRuleTab[] = [
   },
   {
     id: 'Explorers',
-    labelZh: '探索与海盗',
-    labelEn: 'Explorers',
+    labelZh: '远洋盟约',
+    labelEn: 'Far Seas',
     vp: 15,
     taglineZh: '远洋三线任务链与轮空补偿金币 · 默认 15 分获胜（支持 2–6 人）',
     taglineEn: 'Three Maritime Mission Tracks & Compensation Gold · Default 15 VP to win (2–6 players)',
@@ -422,7 +422,7 @@ export function RulesModal(props: {
 
       <div class="rules-box small" data-testid="citadels-cost-card" style={highlightStyle(isCitadelsTab())}>
         <div class="row" style={{ 'justify-content': 'space-between' }}>
-          <b>🏰 {t('城邦与铁卫专属（铁卫上限每阶 2 名）', 'Citadels & Knights (Max 2 Knights / Tier)')}</b>
+          <b>🏰 {t('城邦与铁卫专属（铁卫上限每阶 2 名）', 'City-States & Ironguard (Max 2 Knights / Tier)')}</b>
           <Show when={isCitadelsTab()}>
             <span class="badge">{t('当前生效', 'Active')}</span>
           </Show>
@@ -450,7 +450,7 @@ export function RulesModal(props: {
 
       <div class="rules-box small" style={highlightStyle(isFishermenTab() || isCaravansTab() || isExplorersTab())}>
         <div class="row" style={{ 'justify-content': 'space-between' }}>
-          <b>🧭 {t('渔场 · 骆驼商队 · 探索与海盗专属花费', 'Fishermen · Caravans · Explorers Costs')}</b>
+          <b>🧭 {t('渔场 · 骆驼商队 · 远洋盟约专属花费', 'Fisheries · Caravans · Far Seas Costs')}</b>
           <Show when={isFishermenTab() || isCaravansTab() || isExplorersTab()}>
             <span class="badge">{t('当前生效', 'Active')}</span>
           </Show>
@@ -472,7 +472,7 @@ export function RulesModal(props: {
             <span>{t('· 2枚金币→购任意1资源 · 驼队穿村/城+1分、重合路长×2。', '· 2 Gold → 1 any resource · Caravan +1 VP/building & 2× road count.')}</span>
           </div>
           <div style={{ display: 'inline-flex', 'align-items': 'center', gap: '4px', 'flex-wrap': 'wrap' }}>
-            <b>🏴‍☠️ {t('远洋任务（每阶+1分+金币）：', 'Explorers (+1 VP + Gold/step):')}</b>
+            <b>🏴‍☠️ {t('远洋任务（每阶+1分+金币）：', 'Far Seas (+1 VP + Gold/step):')}</b>
             <span>{t('海盗巢', 'Lair')}</span>
             <ResIcon r={2} />
             <ResIcon r={4} />

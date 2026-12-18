@@ -146,13 +146,13 @@ pub enum Scenario {
     Archipelago,
     /// Seafaring: unexplored fog tiles revealed by ships, 2–6 players.
     FogIslands,
-    /// Citadels (Cities & Knights): commodities, city tracks, knights and barbarian raids, 2–6 players.
+    /// Citadels (城邦与铁卫 / City-States & Ironguard): commodities, city tracks, knights and barbarian raids, 2–6 players.
     Citadels,
     /// Fishermen expansion: coastal fishing grounds, trout lake, fish tokens and the Old Boot, 2–6 players.
     Fishermen,
     /// Caravans & Golden River: oasis, golden river, bridges, camel caravans and gold coins, 2–6 players.
     Caravans,
-    /// Explorers & Pirates: pirate lairs, fish shoals, spice islands, missions and compensation gold, 2–6 players.
+    /// Explorers (远洋盟约 / Far Seas Pacts): pirate lairs, fish shoals, spice islands, missions and compensation gold, 2–6 players.
     Explorers,
     /// Four Islands: four balanced main islands across a cross strait; free setup on `a..d`, +2 VP per newly settled non-home island, 2–6 players.
     FourIslands,

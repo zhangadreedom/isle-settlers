@@ -1,4 +1,4 @@
-//! Tests for the Citadels (Cities & Knights) expansion: second-round city
+//! Tests for the Citadels (City-States & Ironguard) expansion: second-round city
 //! setup, commodities, urban improvement tracks (Lv3 perks & Metropolises),
 //! board knights (recruit, activate, promote, move/displace, chase robber),
 //! and barbarian raids.

@@ -1,4 +1,4 @@
-//! Tests for `Scenario::Explorers`（「探索者与海盗任务」):
+//! Tests for `Scenario::Explorers`（「远洋盟约任务」):
 //! * `Archipelago` (2–4p) / `ArchipelagoExtended` (5–6p) layouts, default `15` VP
 //! * Deterministic `init_explorer_sites` (`pirate_lairs`, `deep_shoals`, `spice_islands`,
 //!   plus single-island custom map fallback)

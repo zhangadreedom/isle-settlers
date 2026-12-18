@@ -99,13 +99,13 @@ export const SCENARIOS: readonly ScenarioKey[] = [
 
 export const SCENARIO_TITLE: Record<ScenarioKey, BilingualText> = {
   Classic: { zh: '经典', en: 'Classic' },
-  Archipelago: { zh: '航海 · 群岛', en: 'Seafarers · Archipelago' },
-  FogIslands: { zh: '航海 · 迷雾', en: 'Seafarers · Fog Islands' },
+  Archipelago: { zh: '航海 · 群岛', en: 'Voyages · Archipelago' },
+  FogIslands: { zh: '航海 · 迷雾', en: 'Voyages · Fog Islands' },
   FourIslands: { zh: '四岛争霸', en: 'Four Islands' },
-  Citadels: { zh: '城邦与铁卫', en: 'Citadels & Knights' },
-  Fishermen: { zh: '渔场与丰年', en: 'Fishermen & Plenty' },
+  Citadels: { zh: '城邦与铁卫', en: 'City-States & Ironguard' },
+  Fishermen: { zh: '渔场与丰年', en: 'Fisheries & Plenty' },
   Caravans: { zh: '商队与桥梁', en: 'Caravans & Bridges' },
-  Explorers: { zh: '探索与海盗', en: 'Explorers & Pirates' },
+  Explorers: { zh: '远洋盟约', en: 'Far Seas Pacts' },
 };
 
 export const SCENARIO_SHORT: Record<ScenarioKey, BilingualText> = {
@@ -113,10 +113,10 @@ export const SCENARIO_SHORT: Record<ScenarioKey, BilingualText> = {
   Archipelago: { zh: '群岛', en: 'Isles' },
   FogIslands: { zh: '迷雾', en: 'Fog' },
   FourIslands: { zh: '四岛', en: '4 Isles' },
-  Citadels: { zh: '城邦', en: 'Citadels' },
+  Citadels: { zh: '城邦', en: 'City-States' },
   Fishermen: { zh: '渔场', en: 'Fishery' },
   Caravans: { zh: '商队', en: 'Caravans' },
-  Explorers: { zh: '远洋', en: 'Explorers' },
+  Explorers: { zh: '远洋', en: 'Far Seas' },
 };
 
 export const SCENARIO_BLURB: Record<ScenarioKey, BilingualText> = {
@@ -126,11 +126,11 @@ export const SCENARIO_BLURB: Record<ScenarioKey, BilingualText> = {
   },
   Archipelago: {
     zh: '航海 · 群岛：从西边的主岛出发，造船驶过海峡，首次在东边外岛建村庄奖励 2 分；金矿任选资源，海盗封锁航线。先到 12 分获胜，支持 2–6 人。',
-    en: 'Seafarers · Archipelago: Set sail from the western home island across the strait — earn +2 bonus VP for each new eastern island settled, pick any resource from Gold fields, and watch out for the Pirate. 12 VP to win (2–6 players).',
+    en: 'Voyages · Archipelago: Set sail from the western home island across the strait — earn +2 bonus VP for each new eastern island settled, pick any resource from Gold fields, and watch out for the Pirate. 12 VP to win (2–6 players).',
   },
   FogIslands: {
     zh: '航海 · 迷雾：从月牙主岛扬帆驶入迷雾，航线触及未知格即翻开地形并获发现奖励，首次登陆迷雾新大陆奖励 2 分。先到 12 分获胜，支持 2–6 人。',
-    en: 'Seafarers · Fog Islands: Sail from the crescent home island into uncharted fog — reveal hidden hexes for instant discovery rewards and earn +2 VP when settling newly discovered islands. 12 VP to win (2–6 players).',
+    en: 'Voyages · Fog Islands: Sail from the crescent home island into uncharted fog — reveal hidden hexes for instant discovery rewards and earn +2 VP when settling newly discovered islands. 12 VP to win (2–6 players).',
   },
   FourIslands: {
     zh: '四岛争霸 · 十字海疆：四座均衡主岛隔十字海峡对峙（5–6人中央再添黄金暗礁岛），开局可在任一主岛自由建村；对局中首次登陆未曾开局落子的每座岛屿立得 +2 开拓分！先到 13 分获胜，支持 2–6 人。',
@@ -138,19 +138,19 @@ export const SCENARIO_BLURB: Record<ScenarioKey, BilingualText> = {
   },
   Citadels: {
     zh: '城邦与铁卫：第二轮直接起城，城市产出造纸/织布/铸币升级三系科技与 4 分大都会；招募并激活实体铁卫抵御黑帆舰队入侵。先到 13 分获胜，支持 2–6 人。',
-    en: 'Citadels & Knights: Place a starting city in round 2, produce Paper/Cloth/Coin to upgrade Trade, Politics, and Science tracks toward 4-VP Metropolises, and rally active Knights against the Black Sail fleet. 13 VP to win (2–6 players).',
+    en: 'City-States & Ironguard: Place a starting city in round 2, produce Paper/Cloth/Coin to upgrade Trade, Politics, and Science tracks toward 4-VP Metropolises, and rally active Knights against the Black Sail fleet. 13 VP to win (2–6 players).',
   },
   Fishermen: {
     zh: '渔场与丰年：沿海渔场与荒漠内陆湖产出海鱼筹码，花 2–7 条鱼可驱匪、抽牌、换资源、修路或摸卡，小心捞到 +1 分难度的破旧皮靴！先到 10 分获胜，支持 2–6 人。',
-    en: 'Fishermen & Plenty: Harvest fish tokens from coastal fishing grounds and the inland lake; spend 2–7 fish to drive off the robber, steal, claim bank resources, build free roads, or draw dev cards — beware the +1 VP Old Boot! 10 VP to win (2–6 players).',
+    en: 'Fisheries & Plenty: Harvest fish tokens from coastal fishing grounds and the inland lake; spend 2–7 fish to drive off the robber, steal, claim bank resources, build free roads, or draw dev cards — beware the +1 VP Old Boot! 10 VP to win (2–6 players).',
   },
   Caravans: {
     zh: '商队与桥梁：架设跨河桥梁贯通水系，新建聚落与升级城市推进绿洲骆驼商队延伸，商队途经的村城与跨河贸易网均可斩获额外胜分！支持 2–6 人。',
     en: 'Caravans & Bridges: Span inland rivers with bridges, extend camel caravan routes from the central oasis as settlements and cities rise, and earn bonus VP along connected caravan trade routes! Supports 2–6 players.',
   },
   Explorers: {
-    zh: '探索与海盗：扬帆远航推进【围剿海盗巢穴 / 远洋渔运 / 香料外岛盟约】三大任务链（每阶+1分、满阶夺王冠），掷骰轮空自动补贴 +1 金币！先到 15 分获胜，支持 2–6 人。',
-    en: 'Explorers & Pirates: Sail across the archipelago to raid Pirate Lairs, haul Deep Fish Shoals, and forge Spice Trade pacts (+1 VP per step + Champion crowns), with +1 compensation gold on dry rolls! 15 VP to win (2–6 players).',
+    zh: '远洋盟约：扬帆远航推进【围剿海盗巢穴 / 远洋渔运 / 香料外岛盟约】三大任务链（每阶+1分、满阶夺王冠），掷骰轮空自动补贴 +1 金币！先到 15 分获胜，支持 2–6 人。',
+    en: 'Far Seas Pacts: Sail across the archipelago to raid Pirate Lairs, haul Deep Fish Shoals, and forge Spice Trade pacts (+1 VP per step + Champion crowns), with +1 compensation gold on dry rolls! 15 VP to win (2–6 players).',
   },
 };
 
