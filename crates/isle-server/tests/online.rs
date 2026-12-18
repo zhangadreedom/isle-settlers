@@ -613,50 +613,79 @@ async fn fog_islands_rooms_play_out_and_reveal_tiles() {
         .count();
     assert_eq!(initial_fog, 13);
 
-    let end = timeout(Duration::from_secs(120), async move {
-        let mut c = host;
-        let mut acted_at = None;
-        while !c.game_over() {
-            if let Some(legal) = c.legal.clone()
-                && acted_at != Some(legal.version)
-            {
-                let rank = |a: &Action| match a {
-                    Action::BuildCity(_) => 0,
-                    Action::BuildSettlement(_) => 1,
-                    Action::BuildShip(_) => 2,
-                    Action::BuildRoad(_) => 3,
-                    Action::RollDice => 4,
-                    Action::Discard(_) | Action::ChooseGold(_) | Action::MoveRobber { .. } => 5,
-                    Action::RespondTrade { accept: false } => 6,
-                    Action::EndTurn => 7,
-                    _ => 9,
-                };
-                if let Some(action) = legal.actions.iter().copied().min_by_key(rank) {
-                    acted_at = Some(legal.version);
-                    c.send(&ClientMsg::Act {
-                        version: legal.version,
-                        action,
-                    })
-                    .await;
-                }
-            }
-            c.recv().await;
+    // The room's seed comes from OS randomness, so a single game can be won
+    // on the home island before anyone sails into the fog: about 1 in 100 bot
+    // games ends with all 13 tiles still hidden. Revealing itself is covered
+    // deterministically in `isle-core/tests/seafaring.rs`; here we only check
+    // that reveals reach the client, so play up to 3 games (immediate
+    // rematches, each with a fresh seed) and stop at the first that uncovers
+    // a fog tile.
+    const MAX_FOG_GAMES: usize = 3;
+    let fog_left = |c: &Client| {
+        c.view
+            .as_ref()
+            .unwrap()
+            .fog
+            .as_ref()
+            .expect("fog view present")
+            .terrain
+            .iter()
+            .filter(|&&t| t == isle_core::Terrain::Fog)
+            .count()
+    };
+    let mut host = host;
+    let mut final_fog = initial_fog;
+    for game in 1..=MAX_FOG_GAMES {
+        if game > 1 {
+            host.view = None;
+            host.send(&ClientMsg::Rematch { immediate: true }).await;
+            host.until(|c| c.view.as_ref().is_some_and(|v| v.winner.is_none()))
+                .await;
+            assert_eq!(fog_left(&host), 13);
         }
-        c
-    })
-    .await
-    .expect("finished");
-    let view = end.view.as_ref().unwrap();
-    assert!(view.winner.is_some());
-    let final_fog = view
-        .fog
-        .as_ref()
-        .unwrap()
-        .terrain
-        .iter()
-        .filter(|&&t| t == isle_core::Terrain::Fog)
-        .count();
-    assert!(final_fog < 13, "expected fog tiles to be uncovered, still {final_fog}");
+        host = timeout(Duration::from_secs(120), async move {
+            let mut c = host;
+            let mut acted_at = None;
+            while !c.game_over() {
+                if let Some(legal) = c.legal.clone()
+                    && acted_at != Some(legal.version)
+                {
+                    let rank = |a: &Action| match a {
+                        Action::BuildCity(_) => 0,
+                        Action::BuildSettlement(_) => 1,
+                        Action::BuildShip(_) => 2,
+                        Action::BuildRoad(_) => 3,
+                        Action::RollDice => 4,
+                        Action::Discard(_) | Action::ChooseGold(_) | Action::MoveRobber { .. } => 5,
+                        Action::RespondTrade { accept: false } => 6,
+                        Action::EndTurn => 7,
+                        _ => 9,
+                    };
+                    if let Some(action) = legal.actions.iter().copied().min_by_key(rank) {
+                        acted_at = Some(legal.version);
+                        c.send(&ClientMsg::Act {
+                            version: legal.version,
+                            action,
+                        })
+                        .await;
+                    }
+                }
+                c.recv().await;
+            }
+            c
+        })
+        .await
+        .expect("finished");
+        assert!(host.view.as_ref().unwrap().winner.is_some());
+        final_fog = fog_left(&host);
+        if final_fog < 13 {
+            break;
+        }
+    }
+    assert!(
+        final_fog < 13,
+        "expected fog tiles to be uncovered within {MAX_FOG_GAMES} games, still {final_fog}"
+    );
     server.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
