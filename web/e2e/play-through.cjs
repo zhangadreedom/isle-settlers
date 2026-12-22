@@ -7,7 +7,8 @@
 //
 // Env: E2E_URL (default http://localhost:4173/), E2E_AI=困难 (difficulty), BUILD_ONLY=1 (never trade
 // with players or buy cards; exercises building), E2E_PLAYERS=2..6 (default 4; 5-6 use the
-// extended island and the special building phase), TRACE=1. E2E_EMBED=1
+// extended island and the special building phase), TRACE=1, E2E_SOFTWARE_GL=1 on machines
+// without a GPU (see software-gl.cjs). E2E_EMBED=1
 // targets the static embedded build, which can watch but not download replays.
 //
 // After the game it opens the replay from the game-over dialog, scrubs and
@@ -16,6 +17,7 @@
 const { chromium, devices } = require('playwright');
 const path = require('path');
 const fs = require('fs');
+const softwareGl = require('./software-gl.cjs');
 const OUT = process.argv[2] || path.join(__dirname, 'out');
 fs.mkdirSync(OUT, { recursive: true });
 const EMBED = process.env.E2E_EMBED === '1';
@@ -30,8 +32,8 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
 
 (async () => {
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: Number(process.env.DSF || 1) });
-  await page.addInitScript(() => localStorage.setItem('isle.motion', '0'));
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  await softwareGl.prepare(page);
   const errors = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   // The lobby asks /api/health whether a server offers accounts; without a
@@ -51,7 +53,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
   } else if (SEA) await page.click('.seg >> text=航海 · 群岛');
   await page.click(`.seg >> text=${PLAYERS} 人`);
   await page.waitForTimeout(300);
-  await page.screenshot({ path: `${OUT}/p1-${P}lobby.png` });
+  await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}lobby.png` });
   await page.click('details.house-rules summary');
   await page.click('.seg >> text=先手');
   await page.click('.seg >> text=快速');
@@ -93,11 +95,11 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
   // Actions are confirmed asynchronously (the match runs in a worker): after
   // acting at a version, wait for the next version before deciding again.
   let actedAt = -1;
-  const deadline = Date.now() + 700_000;
+  const deadline = Date.now() + (PLAYERS > 4 ? 900_000 : 420_000);
 
   // On failure, keep a screenshot and the state for debugging.
   const fail = async (e) => {
-    await page.screenshot({ path: `${OUT}/p1-${P}error.png` }).catch(() => {});
+    await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}error.png` }).catch(() => {});
     const s = await state().catch(() => null);
     console.error('failed in phase', JSON.stringify(s?.view.phase), 'trade', JSON.stringify(s?.view.trade),
       'modal', await page.$eval('.modal h2', (h) => h.textContent).catch(() => 'none'));
@@ -112,7 +114,6 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
       continue;
     }
     const v = s.view;
-    if (v.turn !== globalThis.lt) { globalThis.lt = v.turn; if (v.turn % 10 === 0) console.log(new Date().toISOString(), 'turn', v.turn); }
     if (v.winner !== null) break;
     if (s.legal.version === actedAt) {
       await page
@@ -131,7 +132,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     if (v.phase.type === 'SetupSettlement') {
       if (!shots.setup) {
         await page.waitForTimeout(300);
-        await page.screenshot({ path: `${OUT}/p1-${P}setup.png` });
+        await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}setup.png` });
         shots.setup = true;
       }
       // Prefer high-production spots (sum of pips of adjacent tiles).
@@ -206,7 +207,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
       await clickSpot('tile', tiles);
       if (!shots.robber) {
         await page.waitForTimeout(200);
-        await page.screenshot({ path: `${OUT}/p1-${P}robber.png` });
+        await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}robber.png` });
         shots.robber = true;
       }
       await page.waitForTimeout(150);
@@ -222,7 +223,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     } else if (v.phase.type === 'SpecialBuild' && v.toMove === v.me.seat) {
       // Out-of-turn building: build what we can afford, otherwise pass.
       if (!shots.special) {
-        await page.screenshot({ path: `${OUT}/p1-${P}special-build.png` });
+        await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}special-build.png` });
         shots.special = true;
       }
       if (await page.$('.actions >> text=交易')) throw new Error('trading offered during special building');
@@ -251,7 +252,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
           continue;
         }
         if (!shots.offer) {
-          await page.screenshot({ path: `${OUT}/p1-${P}trade.png` });
+          await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}trade.png` });
           shots.offer = true;
         }
         const deal = await page.$('.response button.primary:not([disabled])');
@@ -331,7 +332,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
         stats.offers++;
       } else {
         if (!shots.mid && v.turn > 20) {
-          await page.screenshot({ path: `${OUT}/p1-${P}midgame.png` });
+          await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}midgame.png` });
           shots.mid = true;
         }
         if (process.env.TRACE) console.log('end turn', v.turn, 'hand', JSON.stringify(v.me.hand), 'legal', [...types].join(','), 'phase', v.phase.type);
@@ -352,7 +353,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
   const final = await state();
   if (final?.view.winner == null) await fail(new Error('match did not reach a winner before the deadline'));
   await page.waitForTimeout(800);
-  await page.screenshot({ path: `${OUT}/p1-${P}gameover.png` });
+  await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}gameover.png` });
   console.log('winner:', final.view.winner, 'me:', final.view.me.seat, 'turn:', final.view.turn, 'points:', JSON.stringify(final.view.finalPoints));
   console.log('stats:', JSON.stringify(stats));
   console.log('log tail:', (await page.$$eval('.log li', (els) => els.slice(-4).map((e) => e.textContent))).join(' | '));
@@ -391,7 +392,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     return { pos: g.replay.position(), me: g.me, hand: g.view().me?.hand ?? null, log: document.querySelectorAll('.log li').length };
   });
   if (mid.me !== final.view.me.seat || !mid.hand || mid.log === 0) errors.push(`replay perspective/log wrong: ${JSON.stringify(mid)}`);
-  await page.screenshot({ path: `${OUT}/p1-${P}replay.png` });
+  await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}replay.png` });
   await page.click('.replay-bar >> text=4×');
   await page.click('.replay-play');
   await page.waitForTimeout(1500);
@@ -433,16 +434,17 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
   console.log('local replay history: reload/search/open ok');
 
   const mobile = await browser.newPage({ ...devices['iPhone 13'] });
+  await softwareGl.prepare(mobile);
   mobile.on('pageerror', (e) => errors.push(`mobile pageerror: ${e.message}`));
   await mobile.goto(URL);
   await mobile.waitForFunction(() => !document.querySelector('.lobby button.primary')?.disabled);
-  await mobile.screenshot({ path: `${OUT}/p1-${P}mobile-lobby.png` });
+  await softwareGl.screenshot(mobile, { path: `${OUT}/p1-${P}mobile-lobby.png` });
   await mobile.click('details.house-rules summary');
   await mobile.click('.seg >> text=先手');
   await mobile.click('text=开始游戏');
   await mobile.waitForFunction(() => window.__isle.game()?.legal().actions.length > 0, null, { timeout: 30000 });
   await mobile.waitForTimeout(500);
-  await mobile.screenshot({ path: `${OUT}/p1-${P}mobile-setup.png` });
+  await softwareGl.screenshot(mobile, { path: `${OUT}/p1-${P}mobile-setup.png` });
   console.log('mobile overflow:', await mobile.evaluate(() => document.documentElement.scrollWidth > innerWidth));
   console.log('errors:', errors.length ? errors.slice(0, 10) : 'none');
   await browser.close();

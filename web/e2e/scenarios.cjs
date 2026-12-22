@@ -12,6 +12,7 @@
 //   E2E_URL (default http://127.0.0.1:4173)
 //   E2E_SCENARIO (default Citadels; supports Citadels or FogIslands)
 //   E2E_PLAYERS (default 3)
+//   E2E_SOFTWARE_GL=1 on machines without a GPU (see software-gl.cjs)
 
 const path = require('path');
 const fs = require('fs');
@@ -25,6 +26,7 @@ try {
 }
 
 const { chromium } = playwright;
+const softwareGl = require('./software-gl.cjs');
 const OUT = process.argv[2] || path.join(__dirname, 'out');
 fs.mkdirSync(OUT, { recursive: true });
 
@@ -37,10 +39,10 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
-    deviceScaleFactor: Number(process.env.DSF || 1),
+    deviceScaleFactor: 1,
     acceptDownloads: true,
   });
-  await context.addInitScript(() => localStorage.setItem('isle.motion', '0'));
+  await softwareGl.prepare(context);
   const page = await context.newPage();
 
   const errors = [];
@@ -82,7 +84,7 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
         { timeout: 5_000 },
       );
     }
-    await page.screenshot({ path: path.join(OUT, 'v03-rules-modal.png') });
+    await softwareGl.screenshot(page, { path: path.join(OUT, 'v03-rules-modal.png') });
     await modal.locator('button[aria-label="关闭"]').click();
     await modal.waitFor({ state: 'hidden', timeout: 5_000 });
     console.log('1/4 rules modal & scenario tabs ok');
@@ -156,7 +158,7 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
     if (!hasWorkshopSvgUi.hasSvg && !hasWorkshopSvgUi.hasExportControl) {
       errors.push(`expected SVG preview or SVG export UI in workshop: ${JSON.stringify(hasWorkshopSvgUi)}`);
     }
-    await page.screenshot({ path: path.join(OUT, 'v03-map-workshop.png') });
+    await softwareGl.screenshot(page, { path: path.join(OUT, 'v03-map-workshop.png') });
 
     // Close workshop cleanly so scenario selection in Step 4 is unrestricted.
     const closeWorkshop = modal.locator('button[aria-label="关闭"]').first();
@@ -192,7 +194,6 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
       .first();
     await spectateBtn.click();
 
-    const t0 = Date.now();
     // Wait for match completion & GameOverModal.
     await page.waitForFunction(
       () => {
@@ -200,9 +201,8 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
         return g != null && g.view().winner !== null;
       },
       null,
-      { timeout: 700_000 },
+      { timeout: 240_000 },
     );
-    console.log('match took', Date.now() - t0, 'ms, turns', await page.evaluate(() => window.__isle.game().view().turn));
     await modal.waitFor({ state: 'visible', timeout: 15_000 });
 
     // Expand `数据复盘` if PostGameStats is behind a toggle button.
@@ -222,7 +222,7 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
     if (diceBarCount < 11 || !diceText?.includes('共掷骰') || !diceText?.includes('7点出现')) {
       errors.push(`dice chart incomplete: bars=${diceBarCount}, text=${diceText}`);
     }
-    await page.screenshot({ path: path.join(OUT, 'v03-stats-dice.png') });
+    await softwareGl.screenshot(page, { path: path.join(OUT, 'v03-stats-dice.png') });
 
     // Tab 2: 胜分走势
     await statsPanel.locator('button:has-text("胜分走势")').click();
@@ -231,7 +231,7 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
     if (vpLineCount < PLAYERS) {
       errors.push(`expected >= ${PLAYERS} VP polylines, got ${vpLineCount}`);
     }
-    await page.screenshot({ path: path.join(OUT, 'v03-stats-vp.png') });
+    await softwareGl.screenshot(page, { path: path.join(OUT, 'v03-stats-vp.png') });
 
     // Tab 3: 经济明细
     await statsPanel.locator('button:has-text("经济明细")').click();
@@ -240,11 +240,11 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
     if (econRows !== PLAYERS || !econText?.includes('掠夺/被抢') || !econText?.includes('爆牌弃置')) {
       errors.push(`economy table incomplete: rows=${econRows}, expected=${PLAYERS}`);
     }
-    await page.screenshot({ path: path.join(OUT, 'v03-stats-econ.png') });
+    await softwareGl.screenshot(page, { path: path.join(OUT, 'v03-stats-econ.png') });
 
     console.log(`4/4 spectator match & PostGameStats (${diceBarCount} bars, ${vpLineCount} VP lines, ${econRows} econ rows) ok`);
   } catch (err) {
-    await page.screenshot({ path: path.join(OUT, 'v03-scenarios-error.png') }).catch(() => {});
+    await softwareGl.screenshot(page, { path: path.join(OUT, 'v03-scenarios-error.png') }).catch(() => {});
     throw err;
   } finally {
     await browser.close();
