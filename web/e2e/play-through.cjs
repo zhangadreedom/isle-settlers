@@ -167,24 +167,28 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
                 around++;
                 if (terrain[t] === 6) water = true;
               }
-          // Seafaring: a coastal start can launch ships.
-          if (sea && (water || around < 3)) s += 4;
+          // Seafaring: always start on the coast, to be able to launch ships.
+          if (sea && (water || around < 3)) s += 100;
           return s;
         };
         return ids.sort((a, b) => score(b) - score(a));
       }, [acts.filter((a) => a.type === 'BuildSettlement').map((a) => a.value), SEA]);
       await clickSpot('vertex', ranked);
     } else if (v.phase.type === 'SetupRoad' || v.phase.type === 'RoadBuilding') {
-      const edges = acts.filter((a) => a.type === 'BuildRoad' || a.type === 'BuildShip').map((a) => a.value);
-      await clickSpot('edge', [...new Set(edges)]);
-      // A coastal edge asks which piece; take the ship half the time.
+      const of = (type) => acts.filter((a) => a.type === type).map((a) => a.value);
+      const roads = of('BuildRoad');
+      const ships = await towardsFog(of('BuildShip'));
+      // Launch the first ship right away: later ones depend on the dice.
+      const first = stats.ships === 0;
+      const edge = await clickSpot('edge', [...new Set(first ? [...ships, ...roads] : [...roads, ...ships])]);
+      // A coastal edge asks which piece; after the first ship, take one half the time.
       await page.waitForTimeout(120);
       if (await page.$('.modal h2:has-text("修路还是造船")')) {
-        const ship = Math.random() < 0.5;
+        const ship = first || Math.random() < 0.5;
         await page.click(`.modal .choice >> text=${ship ? '船' : '道路'}`);
         stats.routeChoices++;
         stats[ship ? 'ships' : 'roads']++;
-      } else stats.roads++;
+      } else stats[roads.includes(edge) ? 'roads' : 'ships']++;
     } else if (types.has('ChooseGold')) {
       // Gold field: pick what the dialog asks for, from the first piles.
       await page.waitForSelector('.modal h2:has-text("金矿")');
@@ -305,7 +309,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
         await clickSpot('edge', [...new Set(moves.map((m) => m.value.from))]);
         await page.waitForTimeout(150);
         const from = await page.evaluate(() => window.__isle.game().moveFrom());
-        await clickSpot('edge', moves.filter((m) => m.value.from === from).map((m) => m.value.to));
+        await clickSpot('edge', await towardsFog(moves.filter((m) => m.value.from === from).map((m) => m.value.to)));
         stats.moves++;
       } else if (SEA && types.has('BuildShip') && v.players[v.me.seat].shipsLeft > 6) {
         await page.click('.build:has-text("船") >> nth=0');
