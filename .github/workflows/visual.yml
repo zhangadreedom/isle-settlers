@@ -31,7 +31,7 @@ jobs:
           wc -l old/web/src/board/BoardRenderer.ts web/src/board/BoardRenderer.ts
           BOARD_SRC=old/web/src BOARD_OUT=dist-visual/before npx --prefix web vite build --config web/visual/vite.config.mjs
           BOARD_SRC=web/src BOARD_OUT=dist-visual/after npx --prefix web vite build --config web/visual/vite.config.mjs
-          sed -i 's/const cs = kb \* 1.06/const cs = kb * 1.09/' web/src/board/pieces.ts && git diff --stat
+          sed -i 's/const cs = kb \* 1.06/const cs = kb * 1.09/; s/s.set(scaleK, Math.min(1.08, scaleK), scaleK)/s.set(scaleK * 1.05, Math.min(1.08, scaleK), scaleK * 1.05)/' web/src/board/pieces.ts && git diff --stat
           BOARD_SRC=web/src BOARD_OUT=dist-visual/broken npx --prefix web vite build --config web/visual/vite.config.mjs
       - uses: actions/upload-artifact@v4
         with: { name: dist-visual, path: dist-visual, retention-days: 3 }
@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ['Citadels:4:glb:webgpu', 'Archipelago:4:glb:webgpu']
+        case: ['Classic:4:fallback', 'Citadels:4:fallback', 'Explorers:4:fallback', 'FogIslands:4:fallback', 'Caravans:4:fallback', 'Fishermen:4:fallback', 'Classic:4:glb:webgpu', 'Classic:4:fallback:webgpu']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
