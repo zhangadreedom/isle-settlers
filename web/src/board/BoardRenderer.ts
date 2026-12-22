@@ -36,17 +36,14 @@ import { fishingTexture, harborTexture, missionBadgeTexture, numberTexture, seat
 import { buildCoastalShorelineGeometries } from './coastline';
 import {
   ACCENT,
-  BARBARIAN_PULSE_MS,
   DESERT_TERRAIN,
   DROP_MS,
-  easeInOut,
   easeOutBack,
   ECO_ACTIVE_WINDOW_MS,
   FOG_TERRAIN,
   MAX_SPOTS,
   prng,
   PRODUCTION_BOOST_MS,
-  ROBBER_MS,
   SEA_TERRAIN,
   TILE_HEIGHT,
   TOP,
@@ -62,20 +59,9 @@ import {
   setBatchAt,
   type LayeredBatch,
 } from './instancing';
-import {
-  loadPieceModels,
-  loadTileModels,
-  type BarbarianOarMount,
-  type PieceModelSet,
-  type SheepArcSpec,
-  type TileModelSet,
-} from './models';
+import { loadPieceModels, loadTileModels, type PieceModelSet, type SheepArcSpec, type TileModelSet } from './models';
 import { METROPOLIS_COLORS, PLAYER_COLORS, SKY, TERRAIN_COLORS, THEME_CONFIGS } from './palette';
 import {
-  barbarianHull,
-  barbarianRingGeometry,
-  barbarianSails,
-  barbarianTrim,
   box,
   bridgeGeometry,
   camelGeometry,
@@ -94,8 +80,6 @@ import {
   oasisCrownGeometry,
   oasisPoolGeometry,
   oasisTrunkGeometry,
-  pirateHull,
-  pirateSails,
   riverBankGeometry,
   riverBendBankGeometry,
   riverBendWaterGeometry,
@@ -117,6 +101,7 @@ import {
   vertexPlinthFillGeometry,
   vertexPlinthRimGeometry,
 } from './piece-geometry';
+import { Raiders } from './raiders';
 import { ResourceBursts } from './resource-bursts';
 import { evalSheepSpotState } from './sheepMaterial';
 import { TabletopPropsRig, type TabletopState } from './tabletop-props';
@@ -350,20 +335,10 @@ export class BoardRenderer {
   private glbKnightCrowns: LayeredBatch | null = null;
   private glbShips: LayeredBatch | null = null;
   private readonly dice: DiceRig;
+  private readonly raiders: Raiders;
   private readonly bursts: ResourceBursts;
   private readonly tabletopProps = new TabletopPropsRig();
   private readonly archipelagoScene = new ArchipelagoSceneRig();
-  private glbRaidBuoysStatic: THREE.InstancedMesh | null = null;
-  private glbRaidBuoysGlow: THREE.InstancedMesh | null = null;
-  private raidBuoyFireMat: THREE.MeshBasicMaterial | null = null;
-  private barbarianPosValue: number | null = null;
-  private barbarianStepsValue = 7;
-  private barbarianPennant: THREE.Mesh | null = null;
-  private barbarianForePennant: THREE.Mesh | null = null;
-  private barbarianFireMat: THREE.MeshBasicMaterial | null = null;
-  private barbarianOars: THREE.InstancedMesh | null = null;
-  private barbarianOarMounts: BarbarianOarMount[] = [];
-  private usingDedicatedBarbarianGlb = false;
   private tileRotorGroups: RotorGroup[] = [];
   private tileSmokeSpots: SmokeSourceSpot[] = [];
   private pastureSheep: THREE.InstancedMesh | null = null;
@@ -387,12 +362,6 @@ export class BoardRenderer {
   private readonly bridges: THREE.InstancedMesh;
   private readonly camels: THREE.InstancedMesh;
   private readonly ships: THREE.InstancedMesh;
-  private readonly pirate = new THREE.Group();
-  private readonly barbarianShip = new THREE.Group();
-  private readonly barbarianSailMat: THREE.MeshStandardMaterial;
-  private readonly barbarianGlowMat: THREE.MeshStandardMaterial;
-  private readonly barbarianRingMat: THREE.MeshBasicMaterial;
-  private readonly barbarianRing: THREE.Mesh;
   private readonly settlements: THREE.InstancedMesh;
   private readonly cities: THREE.InstancedMesh;
   private readonly knights: THREE.InstancedMesh;
@@ -408,7 +377,6 @@ export class BoardRenderer {
   private readonly seatEmblemSprites: THREE.Sprite[] = [];
   private readonly markers: Record<PickKind, THREE.InstancedMesh>;
   private readonly workshopOverlays: THREE.InstancedMesh;
-  private readonly robber = new THREE.Group();
   private readonly resizeObserver: ResizeObserver;
   private readonly beach: THREE.Mesh;
   private readonly shallows: THREE.Mesh;
@@ -451,22 +419,9 @@ export class BoardRenderer {
   private bridgePieces = new Map<number, Piece>();
   private camelPieces = new Map<number, Piece>();
   private shipPieces = new Map<number, Piece>();
-  private pirateTile: number | null = null;
-  private pirateFrom: [number, number] | null = null;
-  private pirateTo: [number, number] | null = null;
-  private pirateStart = 0;
-  private barbarianFrom: [number, number] | null = null;
-  private barbarianTo: [number, number] | null = null;
-  private barbarianYaw = -0.6;
-  private barbarianStart = 0;
-  private barbarianWarning = false;
-  private barbarianPulseStart = -1e9;
   private buildingPieces = new Map<number, Piece & { city: boolean }>();
   private knightPieces = new Map<number, Piece & { level: number; active: boolean }>();
   private metropolisPieces: { vertex: number; x: number; z: number; angle: number; track: number }[] = [];
-  private robberFrom: [number, number] | null = null;
-  private robberTo: [number, number] = [0, 0];
-  private robberStart = 0;
 
   private insets: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
   /** Camera distance that frames the island; user zoom is kept relative to it. */
@@ -741,41 +696,7 @@ export class BoardRenderer {
     this.workshopOverlays.renderOrder = 11;
     this.scene.add(this.workshopOverlays);
 
-    const robberMaterial = std(0x2d2d33, { roughness: 0.5 });
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.13, 0.3, 10).translate(0, 0.15, 0), robberMaterial);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.085, 12, 8).translate(0, 0.36, 0), robberMaterial);
-    body.castShadow = head.castShadow = true;
-    this.robber.add(body, head);
-    this.scene.add(this.robber);
-
-    const pirateHullMat = std(0x24242b, { roughness: 0.6 });
-    const pirateSailMat = std(0x3b3b44, { roughness: 0.8 });
-    const hull = new THREE.Mesh(pirateHull, pirateHullMat);
-    const sails = new THREE.Mesh(pirateSails, pirateSailMat);
-    hull.castShadow = sails.castShadow = true;
-    this.pirate.add(hull, sails);
-    this.pirate.visible = false;
-    this.scene.add(this.pirate);
-
-    const bHullMat = std(0x18161c, { roughness: 0.62 });
-    this.barbarianSailMat = std(0x221c24, { roughness: 0.78, side: THREE.DoubleSide });
-    this.barbarianGlowMat = std(0xc92a2a, { roughness: 0.35, emissive: 0x7a0c12, emissiveIntensity: 0.35 });
-    this.barbarianRingMat = new THREE.MeshBasicMaterial({
-      color: 0xe53935,
-      transparent: true,
-      opacity: 0.65,
-      depthWrite: false,
-    });
-    const bHull = new THREE.Mesh(barbarianHull, bHullMat);
-    const bSails = new THREE.Mesh(barbarianSails, this.barbarianSailMat);
-    const bTrim = new THREE.Mesh(barbarianTrim, this.barbarianGlowMat);
-    this.barbarianRing = new THREE.Mesh(barbarianRingGeometry, this.barbarianRingMat);
-    this.barbarianRing.position.y = 0.02;
-    this.barbarianRing.visible = false;
-    bHull.castShadow = bSails.castShadow = bTrim.castShadow = true;
-    this.barbarianShip.add(bHull, bSails, bTrim, this.barbarianRing);
-    this.barbarianShip.visible = false;
-    this.scene.add(this.barbarianShip);
+    this.raiders = new Raiders(this.scene, this.glbPiecesGroup, this.layout, this.materials);
 
     this.sceneDisposables.push(
       skyDomeGeo,
@@ -803,15 +724,6 @@ export class BoardRenderer {
       goldMaterial,
       metroMaterial,
       markerMaterial,
-      robberMaterial,
-      body.geometry,
-      head.geometry,
-      pirateHullMat,
-      pirateSailMat,
-      bHullMat,
-      this.barbarianSailMat,
-      this.barbarianGlowMat,
-      this.barbarianRingMat,
       this.vertexPlinthRims,
       this.vertexPlinthFills,
       this.roadPlinthRims,
@@ -1068,11 +980,11 @@ export class BoardRenderer {
   }
 
   private syncRaidChannelVisibility(): void {
-    const showChannel = this.barbarianPosValue !== null && this.isTabletopBackdrop() && Boolean(this.layout.topology);
+    const showChannel = this.raiders.raidSteps !== null && this.isTabletopBackdrop() && Boolean(this.layout.topology);
     this.raidChannelHolder.visible = showChannel;
     this.tabletopProps.layoutAroundBoard(this.layout.moatMaxX, this.layout.moatMaxZ, showChannel);
-    if (!showChannel || !this.layout.topology) return;
-    const steps = this.barbarianStepsValue;
+    const steps = this.raiders.raidSteps;
+    if (!showChannel || steps === null) return;
     const key = `${this.layout.tileXZ.length}:${steps}`;
     if (this.raidChannelKey === key) return;
     this.raidChannelKey = key;
@@ -1172,23 +1084,7 @@ export class BoardRenderer {
     this.bursts.applyModels(models);
     this.dice.applyModels(models);
 
-    if (models.tabletopRitual && (models.tabletopRitual.buoy.static || models.tabletopRitual.buoy.glow)) {
-      if (models.tabletopRitual.buoy.static) {
-        this.glbRaidBuoysStatic = instanced(models.tabletopRitual.buoy.static, this.materials.static, 12);
-        this.glbPiecesGroup.add(this.glbRaidBuoysStatic);
-        this.sceneDisposables.push(this.glbRaidBuoysStatic);
-      }
-      if (models.tabletopRitual.buoy.glow) {
-        this.raidBuoyFireMat = new THREE.MeshBasicMaterial({
-          color: 0xffffff,
-          vertexColors: true,
-        });
-        this.glbRaidBuoysGlow = instanced(models.tabletopRitual.buoy.glow, this.raidBuoyFireMat, 12, true);
-        this.glbRaidBuoysGlow.castShadow = false;
-        this.glbPiecesGroup.add(this.glbRaidBuoysGlow);
-        this.sceneDisposables.push(this.raidBuoyFireMat, this.glbRaidBuoysGlow);
-      }
-    }
+    this.raiders.applyModels(models);
 
     // Hide procedural piece batches replaced by sculpted GLB layers
     this.roads.visible = false;
@@ -1200,118 +1096,6 @@ export class BoardRenderer {
     if (this.glbShips) this.ships.visible = false;
     if (this.glbBridges) this.bridges.visible = false;
     if (this.glbCamels) this.camels.visible = false;
-
-    if (models.robber.static) {
-      this.robber.clear();
-      const rStatic = new THREE.Mesh(models.robber.static, this.materials.static);
-      rStatic.castShadow = rStatic.receiveShadow = true;
-      rStatic.rotation.y = Math.PI * 0.42;
-      this.robber.add(rStatic);
-      if (models.robber.glow) {
-        const rGlow = new THREE.Mesh(models.robber.glow, this.materials.glow);
-        rGlow.rotation.y = Math.PI * 0.42;
-        this.robber.add(rGlow);
-      }
-      if (models.robber.veil) {
-        const rVeil = new THREE.Mesh(models.robber.veil, this.materials.veil);
-        rVeil.rotation.y = Math.PI * 0.42;
-        rVeil.renderOrder = 3;
-        this.robber.add(rVeil);
-      }
-    }
-
-    if (models.pirateShip.static) {
-      this.pirate.clear();
-      const pStatic = new THREE.Mesh(models.pirateShip.static, this.materials.static);
-      pStatic.castShadow = pStatic.receiveShadow = true;
-      this.pirate.add(pStatic);
-      if (models.pirateShip.glow) {
-        const pGlow = new THREE.Mesh(models.pirateShip.glow, this.materials.glow);
-        this.pirate.add(pGlow);
-      }
-      if (models.pirateShip.veil) {
-        const pVeil = new THREE.Mesh(models.pirateShip.veil, this.materials.veil);
-        pVeil.renderOrder = 3;
-        this.pirate.add(pVeil);
-      }
-    }
-
-    if (models.barbarianShip.static) {
-      for (const ch of [...this.barbarianShip.children]) {
-        if (ch !== this.barbarianRing) this.barbarianShip.remove(ch);
-      }
-      this.usingDedicatedBarbarianGlb = true;
-      this.barbarianSailMat.vertexColors = true;
-      this.barbarianSailMat.color.setHex(0xffffff);
-      this.barbarianSailMat.roughness = 0.56;
-      this.barbarianSailMat.metalness = 0.14;
-      this.barbarianSailMat.needsUpdate = true;
-
-      this.barbarianFireMat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        vertexColors: true,
-      });
-      this.sceneDisposables.push(this.barbarianFireMat);
-
-      const bScale = 1.08;
-      const bHullMesh = new THREE.Mesh(models.barbarianShip.static, this.barbarianSailMat);
-      bHullMesh.scale.setScalar(bScale);
-      bHullMesh.castShadow = bHullMesh.receiveShadow = true;
-      this.barbarianShip.add(bHullMesh);
-
-      if (models.barbarianShip.glow) {
-        const bGlowMesh = new THREE.Mesh(models.barbarianShip.glow, this.barbarianFireMat);
-        bGlowMesh.scale.setScalar(bScale);
-        this.barbarianShip.add(bGlowMesh);
-      }
-
-      if (models.barbarianShip.flagStatic) {
-        const fp = models.barbarianShip.flagPivot;
-        const bPennant = new THREE.Mesh(models.barbarianShip.flagStatic, this.barbarianSailMat);
-        bPennant.position.set(fp[0] * bScale, fp[1] * bScale, fp[2] * bScale);
-        bPennant.scale.setScalar(bScale);
-        bPennant.castShadow = true;
-        this.barbarianShip.add(bPennant);
-        this.barbarianPennant = bPennant;
-      }
-
-      if (models.barbarianShip.foreFlagStatic) {
-        const ffp = models.barbarianShip.foreFlagPivot;
-        const bForePennant = new THREE.Mesh(models.barbarianShip.foreFlagStatic, this.barbarianSailMat);
-        bForePennant.position.set(ffp[0] * bScale, ffp[1] * bScale, ffp[2] * bScale);
-        bForePennant.scale.setScalar(bScale);
-        bForePennant.castShadow = true;
-        this.barbarianShip.add(bForePennant);
-        this.barbarianForePennant = bForePennant;
-      }
-
-      if (models.barbarianShip.oar && models.barbarianShip.oarMounts.length) {
-        this.barbarianOarMounts = models.barbarianShip.oarMounts;
-        const oars = instanced(
-          models.barbarianShip.oar,
-          this.barbarianSailMat,
-          models.barbarianShip.oarMounts.length,
-        );
-        this.barbarianShip.add(oars);
-        this.sceneDisposables.push(oars);
-        this.barbarianOars = oars;
-      }
-    } else if (models.pirateShip.static) {
-      for (const ch of [...this.barbarianShip.children]) {
-        if (ch !== this.barbarianRing) this.barbarianShip.remove(ch);
-      }
-      this.barbarianSailMat.vertexColors = true;
-      this.barbarianSailMat.needsUpdate = true;
-      const bFlagship = new THREE.Mesh(models.pirateShip.static, this.barbarianSailMat);
-      bFlagship.scale.setScalar(1.14);
-      bFlagship.castShadow = bFlagship.receiveShadow = true;
-      this.barbarianShip.add(bFlagship);
-      if (models.pirateShip.glow) {
-        const bGlow = new THREE.Mesh(models.pirateShip.glow, this.materials.glow);
-        bGlow.scale.setScalar(1.14);
-        this.barbarianShip.add(bGlow);
-      }
-    }
 
     this.wakeEco();
     this.dice.park(this.isTabletopBackdrop());
@@ -1334,7 +1118,7 @@ export class BoardRenderer {
     const astrolabeSpan = Math.max(moatMaxX, moatMaxZ) * 3.15 + 3.6;
     this.astrolabeBrassMesh.scale.set(astrolabeSpan, 1, astrolabeSpan);
     this.astrolabePortolanMesh.scale.set(astrolabeSpan, 1, astrolabeSpan);
-    this.tabletopProps.layoutAroundBoard(moatMaxX, moatMaxZ, this.barbarianPosValue !== null && this.isTabletopBackdrop());
+    this.tabletopProps.layoutAroundBoard(moatMaxX, moatMaxZ, this.raiders.raidSteps !== null && this.isTabletopBackdrop());
     this.archipelagoScene.layoutAroundBoard(moatMaxX, moatMaxZ);
     this.dice.park(this.isTabletopBackdrop());
     const r = this.layout.radius + 4.4;
@@ -1375,18 +1159,9 @@ export class BoardRenderer {
     this.buildingPieces.clear();
     this.knightPieces.clear();
     this.metropolisPieces = [];
+    this.raiders.reset();
     for (const sp of this.seatEmblemSprites) sp.visible = false;
-    this.robberFrom = null;
-    this.pirateTile = null;
-    this.pirateFrom = this.pirateTo = null;
-    this.barbarianPosValue = null;
-    this.barbarianFrom = this.barbarianTo = null;
-    this.barbarianWarning = false;
-    this.barbarianPulseStart = -1e9;
-    this.barbarianShip.visible = false;
     this.raidChannelHolder.visible = false;
-    if (this.glbRaidBuoysStatic) commit(this.glbRaidBuoysStatic, 0);
-    if (this.glbRaidBuoysGlow) commit(this.glbRaidBuoysGlow, 0);
     this.bursts.reset();
     this.dice.reset();
     if (this.hoveredTile !== -1) {
@@ -1783,9 +1558,10 @@ export class BoardRenderer {
    * first sync of a game.
    */
   setPieces(
-    { buildings, roads, ships, robber, pirate, knights, metropolises, barbarianPos, barbarianSteps, camels, bridges }: PieceData,
+    data: PieceData,
     animate = true,
   ) {
+    const { buildings, roads, ships, knights, metropolises, camels, bridges } = data;
     const now = animate ? performance.now() : -1e9;
     const nextKnights = new Map<number, Piece & { level: number; active: boolean }>();
     (knights ?? []).forEach((k) => {
@@ -1853,55 +1629,7 @@ export class BoardRenderer {
     });
     this.camelPieces = nextCamels;
 
-    if (pirate === undefined || pirate === null) {
-      this.pirateTile = null;
-      this.pirate.visible = false;
-      this.pirateFrom = this.pirateTo = null;
-    } else {
-      this.pirateTile = pirate;
-      const [px, pz] = this.layout.tileXZ[pirate] ?? [0, 0];
-      const to: [number, number] = [px, pz];
-      const moved = this.pirateTo !== null && (to[0] !== this.pirateTo[0] || to[1] !== this.pirateTo[1]);
-      if (animate && moved) {
-        this.pirateFrom = [this.pirate.position.x, this.pirate.position.z];
-        this.pirateStart = now;
-      } else {
-        this.pirateFrom = to;
-        this.pirateStart = -1e9;
-      }
-      this.pirateTo = to;
-      this.pirate.visible = true;
-    }
-
-    if (barbarianPos === undefined || barbarianPos === null) {
-      this.barbarianPosValue = null;
-      this.barbarianShip.visible = false;
-      this.barbarianFrom = this.barbarianTo = null;
-      this.barbarianWarning = false;
-    } else {
-      const steps = barbarianSteps && barbarianSteps > 1 ? barbarianSteps : 7;
-      this.barbarianPosValue = barbarianPos;
-      this.barbarianStepsValue = steps;
-      const wp = this.layout.barbarianWaypoint(barbarianPos, steps);
-      const to: [number, number] = [wp.x, wp.z];
-      const warning = barbarianPos >= steps - 2;
-      const moved =
-        this.barbarianTo !== null && (Math.abs(to[0] - this.barbarianTo[0]) > 1e-3 || Math.abs(to[1] - this.barbarianTo[1]) > 1e-3);
-      if (animate && moved) {
-        this.barbarianFrom = [this.barbarianShip.position.x, this.barbarianShip.position.z];
-        this.barbarianStart = now;
-      } else {
-        this.barbarianFrom = to;
-        this.barbarianStart = -1e9;
-      }
-      if (warning && (!this.barbarianWarning || moved)) {
-        this.barbarianPulseStart = animate ? now : -1e9;
-      }
-      this.barbarianTo = to;
-      this.barbarianYaw = wp.yaw;
-      this.barbarianWarning = warning;
-      this.barbarianShip.visible = true;
-    }
+    this.raiders.set(data, now, animate);
     this.syncRaidChannelVisibility();
     const nextRoads = new Map<number, Piece>();
     roads.forEach((owner, e) => {
@@ -1925,16 +1653,6 @@ export class BoardRenderer {
     });
     this.buildingPieces = nextBuildings;
 
-    const [rx, rz] = this.layout.tileXZ[robber] ?? [0, 0];
-    const to: [number, number] = [rx + 0.42, rz + 0.12];
-    if (animate && (to[0] !== this.robberTo[0] || to[1] !== this.robberTo[1]) && this.robberFrom !== null) {
-      this.robberFrom = [this.robber.position.x, this.robber.position.z];
-      this.robberStart = now;
-    } else {
-      this.robberFrom = [to[0], to[1]];
-      this.robberStart = -1e9;
-    }
-    this.robberTo = to;
     if (animate) this.wakeEco();
     this.updatePieces(performance.now());
     this.requestRender();
@@ -2019,6 +1737,7 @@ export class BoardRenderer {
     this.raidChannelDisposables = [];
     for (const d of this.disposables) d.dispose();
     for (const d of this.sceneDisposables) d.dispose();
+    this.raiders.dispose();
     this.dice.dispose();
     this.bursts.dispose();
     this.materials.dispose();
@@ -2404,7 +2123,7 @@ export class BoardRenderer {
       s.set(1, 1, 1);
       let nBuoy = 0;
       for (const sb of this.seaBuoySpots) {
-        if (this.pirateTile !== null && sb.tile === this.pirateTile) continue;
+        if (sb.tile === this.raiders.pirateAt) continue;
         const bob = ecoActive ? Math.sin(now * 0.0023 + sb.phase) * 0.012 : 0;
         const roll = ecoActive ? Math.sin(now * 0.0019 + sb.phase * 1.2) * 0.075 : 0;
         const pitch = ecoActive ? Math.cos(now * 0.0021 + sb.phase * 0.85) * 0.065 : 0;
@@ -2686,170 +2405,7 @@ export class BoardRenderer {
     if (this.glbShips) commitBatch(this.glbShips, nsh);
     else commit(this.ships, nsh);
 
-    if (this.pirateTo) {
-      const tp = Math.min(1, (now - this.pirateStart) / ROBBER_MS);
-      const from = this.pirateFrom ?? this.pirateTo;
-      const ep = easeInOut(tp);
-      const swell = ecoActive ? Math.sin(now * 0.0022 + 0.8) * 0.014 : 0;
-      this.pirate.position.set(
-        from[0] + (this.pirateTo[0] - from[0]) * ep,
-        WATER + swell + Math.sin(Math.PI * tp) * 0.25,
-        from[1] + (this.pirateTo[1] - from[1]) * ep,
-      );
-      this.pirate.rotation.set(
-        ecoActive ? Math.sin(now * 0.0019) * 0.04 : 0,
-        0.6,
-        ecoActive ? Math.cos(now * 0.0016) * 0.025 : 0,
-      );
-      if (tp < 1) animating = true;
-    }
-    if (this.barbarianTo) {
-      const tb = Math.min(1, (now - this.barbarianStart) / ROBBER_MS);
-      const from = this.barbarianFrom ?? this.barbarianTo;
-      const eb = easeInOut(tb);
-      const bSwell = ecoActive ? Math.sin(now * 0.002 + 2.1) * 0.015 : 0;
-      this.barbarianShip.position.set(
-        from[0] + (this.barbarianTo[0] - from[0]) * eb,
-        WATER + bSwell + Math.sin(Math.PI * tb) * 0.18,
-        from[1] + (this.barbarianTo[1] - from[1]) * eb,
-      );
-      this.barbarianShip.rotation.set(
-        ecoActive ? Math.sin(now * 0.0018 + 1.1) * 0.038 : 0,
-        this.barbarianYaw,
-        0,
-      );
-      if (tb < 1) animating = true;
-
-      if (this.barbarianPennant) {
-        const waveYaw = ecoActive ? Math.sin(now * 0.0049 + 0.7) * 0.24 : 0;
-        const waveRoll = ecoActive ? Math.cos(now * 0.0063 + 0.4) * 0.08 : 0;
-        this.barbarianPennant.rotation.set(waveRoll, waveYaw, 0);
-      }
-      if (this.barbarianForePennant) {
-        const fYaw = ecoActive ? Math.sin(now * 0.0061 - 0.5) * 0.26 : 0;
-        const fRoll = ecoActive ? Math.sin(now * 0.0079 + 0.4) * 0.11 : 0;
-        this.barbarianForePennant.rotation.set(fRoll, fYaw, 0);
-      }
-
-      if (this.barbarianOars && this.barbarianOarMounts.length) {
-        const bScale = 1.08;
-        const oarEuler = new THREE.Euler(0, 0, 0, 'YZX');
-        s.set(bScale, bScale, bScale);
-        this.barbarianOarMounts.forEach((mnt, oi) => {
-          const th = (ecoActive ? now * 0.0046 : 0.4) - mnt.idx * 0.14;
-          const swp = 0.25 * Math.cos(th);
-          const rx = mnt.sgn * (0.34 + 0.32 * (1 - Math.sin(th)));
-          const ry = mnt.ryMid + 0.16 * Math.sin(th);
-          const rz = mnt.sgn * (Math.PI * 0.5 - swp);
-          oarEuler.set(rx, rz, -ry, 'YZX');
-          qSub.setFromEuler(oarEuler);
-          p.set(mnt.pivot[0] * bScale, mnt.pivot[1] * bScale, mnt.pivot[2] * bScale);
-          this.barbarianOars!.setMatrixAt(oi, m.compose(p, qSub, s));
-        });
-        commit(this.barbarianOars, this.barbarianOarMounts.length);
-      }
-
-      const usingGlbPirate = Boolean(this.pieceModels?.pirateShip.static);
-      const fireThemeMul = this._theme === 'night' ? 1.42 : this._theme === 'sunset' ? 1.26 : 1.12;
-      const fireFlicker = ecoActive ? 1 + 0.08 * Math.sin(now * 0.011) + 0.05 * Math.sin(now * 0.023 + 1.1) : 1;
-      if (this.barbarianWarning) {
-        const elapsed = now - this.barbarianPulseStart;
-        const pulsing = elapsed >= 0 && elapsed < BARBARIAN_PULSE_MS;
-        if (pulsing) animating = true;
-        const wave = pulsing ? 0.5 + 0.5 * Math.sin((elapsed / BARBARIAN_PULSE_MS) * Math.PI * 6 - Math.PI / 2) : 0.75;
-        if (this.usingDedicatedBarbarianGlb) {
-          this.barbarianSailMat.color.setHex(0xffffff);
-          this.barbarianSailMat.emissive.setHex(0x6e0d14);
-          this.barbarianSailMat.emissiveIntensity = 0.18 + 0.34 * wave;
-          if (this.barbarianFireMat) {
-            const fMul = (fireThemeMul + 0.42 * wave) * fireFlicker;
-            this.barbarianFireMat.color.setRGB(fMul, fMul * 0.94, fMul * 0.88);
-          }
-        } else {
-          this.barbarianSailMat.color.setHex(usingGlbPirate ? 0xc89a9e : 0x3b1218);
-          this.barbarianSailMat.emissive.setHex(0x8f141c);
-          this.barbarianSailMat.emissiveIntensity = 0.42 + 0.52 * wave;
-          this.barbarianGlowMat.emissiveIntensity = 0.8 + 0.7 * wave;
-        }
-        this.barbarianRing.visible = true;
-        const rs = 0.94 + 0.22 * wave;
-        this.barbarianRing.scale.set(rs, 1, rs);
-        this.barbarianRingMat.opacity = 0.38 + 0.44 * wave;
-      } else {
-        if (this.usingDedicatedBarbarianGlb) {
-          this.barbarianSailMat.color.setHex(0xffffff);
-          this.barbarianSailMat.emissive.setHex(0x000000);
-          this.barbarianSailMat.emissiveIntensity = 0;
-          if (this.barbarianFireMat) {
-            const fMul = fireThemeMul * fireFlicker;
-            this.barbarianFireMat.color.setRGB(fMul, fMul * 0.96, fMul * 0.92);
-          }
-        } else {
-          this.barbarianSailMat.color.setHex(usingGlbPirate ? 0xb8b2be : 0x221c24);
-          this.barbarianSailMat.emissive.setHex(0x000000);
-          this.barbarianSailMat.emissiveIntensity = 0;
-          this.barbarianGlowMat.emissiveIntensity = 0.35;
-        }
-        this.barbarianRing.visible = false;
-      }
-    }
-
-    // Citadels mode: 7 `Ritual_RaidBuoy` beacon buoys lining the barbarian approach channel
-    if (this.glbRaidBuoysStatic) {
-      if (this.barbarianPosValue !== null) {
-        const steps = this.barbarianStepsValue;
-        const bPos = this.barbarianPosValue;
-        const elapsedWarn = now - this.barbarianPulseStart;
-        const siegeWave = this.barbarianWarning
-          ? 0.5 + 0.5 * Math.sin((Math.max(0, elapsedWarn) / BARBARIAN_PULSE_MS) * Math.PI * 6)
-          : 0;
-        if (this.barbarianWarning && elapsedWarn >= 0 && elapsedWarn < BARBARIAN_PULSE_MS) {
-          animating = true;
-        }
-        const flicker = ecoActive ? 1 + 0.09 * Math.sin(now * 0.012) : 1;
-        let nStatic = 0;
-        let nGlow = 0;
-        s.set(1, 1, 1);
-
-        for (let i = 0; i < steps; i++) {
-          const wp = this.layout.barbarianWaypoint(i, steps);
-          // Place beacon buoy 0.52m starboard of the flagship keel line for 0-clipping sea-lane framing
-          const latX = Math.sin(wp.yaw) * 0.52;
-          const latZ = Math.cos(wp.yaw) * 0.52;
-          const bx = wp.x + latX;
-          const bz = wp.z + latZ;
-          const ph = i * 1.19 + 0.5;
-          const bob = ecoActive ? Math.sin(now * 0.0023 + ph) * 0.013 : 0;
-          const roll = ecoActive ? Math.sin(now * 0.002 + ph * 1.2) * 0.068 : 0;
-          const pitch = ecoActive ? Math.cos(now * 0.0018 + ph * 0.9) * 0.052 : 0;
-          euler.set(roll, wp.yaw, pitch);
-          qSub.setFromEuler(euler);
-          m.compose(p.set(bx, WATER + bob, bz), qSub, s);
-          this.glbRaidBuoysStatic.setMatrixAt(nStatic++, m);
-
-          if (this.glbRaidBuoysGlow) {
-            const isSiegeSlot = i === steps - 1;
-            const isLit = i < bPos || (isSiegeSlot && this.barbarianWarning);
-            if (isLit) {
-              this.glbRaidBuoysGlow.setMatrixAt(nGlow, m);
-              if (isSiegeSlot && this.barbarianWarning) {
-                const boost = 0.85 + 0.55 * siegeWave;
-                this.glbRaidBuoysGlow.setColorAt(nGlow, color.setRGB(boost, boost * 0.52, boost * 0.32));
-              } else {
-                const warm = 0.96 * flicker;
-                this.glbRaidBuoysGlow.setColorAt(nGlow, color.setRGB(warm, warm * 0.92, warm * 0.82));
-              }
-              nGlow++;
-            }
-          }
-        }
-        commit(this.glbRaidBuoysStatic, nStatic);
-        if (this.glbRaidBuoysGlow) commit(this.glbRaidBuoysGlow, nGlow);
-      } else {
-        if (this.glbRaidBuoysStatic.count > 0) commit(this.glbRaidBuoysStatic, 0);
-        if (this.glbRaidBuoysGlow && this.glbRaidBuoysGlow.count > 0) commit(this.glbRaidBuoysGlow, 0);
-      }
-    }
+    animating = this.raiders.update(now, ecoActive, this._theme) || animating;
 
     const metroByVertex = new Map<number, number>();
     for (const metro of this.metropolisPieces) metroByVertex.set(metro.vertex, metro.track);
@@ -3128,17 +2684,6 @@ export class BoardRenderer {
     animating = this.dice.update(now, ecoActive, this.isTabletopBackdrop()) || animating;
     animating = this.bursts.update(now) || animating;
 
-    const t = Math.min(1, (now - this.robberStart) / ROBBER_MS);
-    const from = this.robberFrom ?? this.robberTo;
-    const e = easeInOut(t);
-    this.robber.position.set(
-      from[0] + (this.robberTo[0] - from[0]) * e,
-      TOP + Math.sin(Math.PI * t) * 0.9,
-      from[1] + (this.robberTo[1] - from[1]) * e,
-    );
-    this.robber.rotation.y = ecoActive ? Math.sin(now * 0.0021) * 0.095 : 0;
-    this.robber.scale.set(1, ecoActive ? 1 + Math.sin(now * 0.0031) * 0.018 : 1, 1);
-    if (t < 1) animating = true;
     return animating;
   }
 
