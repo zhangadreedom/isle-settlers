@@ -88,6 +88,8 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     throw new Error(`no visible ${kind} among ${ids.length}`);
   }
 
+  const fogTiles = (view) => view.fog.terrain.filter((t) => t === 'Fog').length;
+
   // On the fog map, sail for the nearest unknown tile: a random route can end
   // the match without uncovering any.
   const towardsFog = (edges) =>
@@ -109,7 +111,9 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
   // Actions are confirmed asynchronously (the match runs in a worker): after
   // acting at a version, wait for the next version before deciding again.
   let actedAt = -1;
-  const deadline = Date.now() + (PLAYERS > 4 ? 900_000 : 420_000);
+  const limit = PLAYERS > 4 ? 900_000 : 420_000;
+  let deadline = Date.now() + limit;
+  let games = 1;
 
   // On failure, keep a screenshot and the state for debugging.
   const fail = async (e) => {
@@ -128,7 +132,19 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
       continue;
     }
     const v = s.view;
-    if (v.winner !== null) break;
+    if (v.winner !== null) {
+      // With bad dice nobody reaches the fog before the match ends (it happens
+      // now and then): that is a fair game, not a bug, so play another one.
+      if (!FOG || (fogTiles(v) < 13 && !(process.env.FORCE_AGAIN === '1' && games === 1)) || games === 3) break;
+      games++;
+      console.log(`no fog uncovered, starting game ${games}`);
+      await page.click('.modal >> text=再来一局');
+      await page.waitForFunction(() => window.__isle.game()?.view().winner === null);
+      deadline = Date.now() + limit;
+      actedAt = movedTurn = triedOfferTurn = -1;
+      stats.ships = 0;
+      continue;
+    }
     if (s.legal.version === actedAt) {
       await page
         .waitForFunction((v) => window.__isle.game()?.legal().version !== v, actedAt, { timeout: 4000 })
@@ -293,8 +309,9 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
         actedAt = s.legal.version;
         continue;
       }
-      // Until the first fog tile is uncovered, ships come before anything else.
-      const exploring = FOG && v.fog.terrain.filter((t) => t === 'Fog').length === 13;
+      // Until the first fog tile is uncovered, new ships come before anything else,
+      // and none is moved: that would pull back the one closest to the fog.
+      const exploring = FOG && fogTiles(v) === 13;
       // Bank trades worth making: all of them, or only those towards a ship.
       const SHIP = ['Lumber', 'Wool'];
       const RES = ['Brick', 'Lumber', 'Wool', 'Grain', 'Ore'];
@@ -313,7 +330,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
         await page.click('.build >> text=村庄');
         await clickSpot('vertex', acts.filter((a) => a.type === 'BuildSettlement').map((a) => a.value));
         stats.settlements++;
-      } else if (SEA && types.has('MoveShip') && movedTurn !== v.turn && Math.random() < 0.5) {
+      } else if (SEA && !exploring && types.has('MoveShip') && movedTurn !== v.turn && Math.random() < 0.5) {
         // Move a ship: pick it, then where it goes.
         movedTurn = v.turn;
         const moves = acts.filter((a) => a.type === 'MoveShip');
@@ -466,7 +483,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
   await search.fill('no-such-replay');
   await page.getByText('没有匹配的回放', { exact: true }).waitFor();
   await search.fill(`${PLAYERS} 人`);
-  await page.getByRole('button', { name: '打开本机回放' }).click();
+  await page.getByRole('button', { name: '打开本机回放' }).first().click();
   await page.waitForSelector('.replay-bar');
   const savedLength = await page.evaluate(() => window.__isle.game().replay.length);
   if (savedLength !== total) errors.push(`saved replay has ${savedLength} actions, expected ${total}`);
