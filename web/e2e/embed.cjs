@@ -145,7 +145,7 @@ function serve() {
   }
 
   // ---- a whole game: build what we can, trade with the bank, end the turn ----
-  const stats = { settlements: 0, cities: 0, roads: 0, bankTrades: 0, discards: 0, robbers: 0, turns: 0, special: 0 };
+  const stats = { settlements: 0, cities: 0, roads: 0, bankTrades: 0, discards: 0, robbers: 0, turns: 0, special: 0, declined: 0 };
   let actedAt = -1;
   const deadline = Date.now() + (PLAYERS > 4 ? 900_000 : 480_000);
   try {
@@ -199,6 +199,15 @@ function serve() {
         }
         await page.click('text=确认弃牌');
         stats.discards++;
+      } else if (types.has('RespondTrade')) {
+        // An AI offers a trade on its turn and waits for every answer.
+        if (v.trade.responses[me] !== 'Pending') {
+          await page.waitForTimeout(120);
+          continue;
+        }
+        await page.waitForSelector('.incoming button');
+        await page.click('.incoming button:has-text("拒绝")');
+        stats.declined++;
       } else if (v.phase.type === 'MoveRobber') {
         await clickSpot('tile', [...new Set(acts.map((a) => a.value.tile))]);
         await page.waitForTimeout(150);

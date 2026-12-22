@@ -88,7 +88,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     throw new Error(`no visible ${kind} among ${ids.length}`);
   }
 
-  const stats = { settlements: 0, roads: 0, cities: 0, bankTrades: 0, offers: 0, deals: 0, discards: 0, robbers: 0, dev: 0, turns: 0, specialBuilds: 0, specialPasses: 0, ships: 0, moves: 0, gold: 0, pirates: 0, routeChoices: 0 };
+  const stats = { settlements: 0, roads: 0, cities: 0, bankTrades: 0, offers: 0, deals: 0, answers: 0, discards: 0, robbers: 0, dev: 0, turns: 0, specialBuilds: 0, specialPasses: 0, ships: 0, moves: 0, gold: 0, pirates: 0, routeChoices: 0 };
   let movedTurn = -1;
   const shots = { setup: false, offer: false, robber: false, mid: false, special: false };
   let triedOfferTurn = -1;
@@ -194,6 +194,17 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
       }
       await page.click('text=确认弃牌');
       stats.discards++;
+    } else if (types.has('RespondTrade')) {
+      // An AI offers a trade on its turn and waits for every answer.
+      if (v.trade.responses[v.me.seat] !== 'Pending') {
+        await page.waitForTimeout(120);
+        continue;
+      }
+      await page.waitForSelector('.incoming button');
+      const accept = BUILD_ONLY ? null : await page.$('.incoming button.primary:not([disabled])');
+      if (accept) await accept.click();
+      else await page.click('.incoming button:has-text("拒绝")');
+      stats.answers++;
     } else if (v.phase.type === 'MoveRobber') {
       let tiles = [...new Set(acts.map((a) => a.value.tile))];
       // On the archipelago, send the pirate out now and then.

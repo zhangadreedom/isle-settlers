@@ -194,6 +194,7 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
       .first();
     await spectateBtn.click();
 
+    const matchStart = Date.now();
     // Wait for match completion & GameOverModal.
     await page.waitForFunction(
       () => {
@@ -204,6 +205,8 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
       { timeout: 240_000 },
     );
     await modal.waitFor({ state: 'visible', timeout: 15_000 });
+    const turns = await page.evaluate(() => window.__isle.game().view().turn);
+    console.log(`match finished after ${turns} turns in ${Math.round((Date.now() - matchStart) / 1000)} s`);
 
     // Expand `数据复盘` if PostGameStats is behind a toggle button.
     const statsPanel = modal.locator('[data-testid="post-game-stats"], .post-game-stats');
