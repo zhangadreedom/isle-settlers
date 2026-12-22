@@ -6,7 +6,7 @@
 // 4. Articulated coastal seagulls gliding & flapping along thermals
 
 import * as THREE from 'three/webgpu';
-import type { BoardTheme } from './BoardRenderer';
+import type { BoardTheme } from './types';
 
 function hash2(x: number, y: number): number {
   const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;

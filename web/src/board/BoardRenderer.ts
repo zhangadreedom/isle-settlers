@@ -13,7 +13,8 @@ import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { CITY_FLAG, EMPTY, type Topology } from '../engine';
-import { isColorblindMode, onColorblindChange, SEAT_SYMBOLS, setColorblindMode, TERRAIN_SHORT_BADGE } from './a11y';
+import { isColorblindMode, onColorblindChange, setColorblindMode } from './a11y';
+import { ArchipelagoSceneRig } from './archipelago-scene';
 import {
   BACKDROP_ATMOSPHERES,
   buildBarbarianRaidChannel,
@@ -30,12 +31,33 @@ import {
   updateSkyDomeColors,
   type BoardBackdrop,
 } from './backdrop';
-import { ArchipelagoSceneRig } from './archipelago-scene';
+import { fishingTexture, harborTexture, missionBadgeTexture, numberTexture, seatEmblemTexture } from './board-textures';
 import {
-  buildFallbackDiceTray,
-  TabletopPropsRig,
-  type TabletopState,
-} from './tabletop-props';
+  buildCoastalShorelineGeometries,
+  computeMoatFrameBoundary,
+  type FrameEdgeSpec,
+  type FrameVertexSpec,
+} from './coastline';
+import {
+  ACCENT,
+  BARBARIAN_PULSE_MS,
+  DESERT_TERRAIN,
+  DROP_MS,
+  easeInOut,
+  easeOutBack,
+  ECO_ACTIVE_WINDOW_MS,
+  FOG_TERRAIN,
+  lattice,
+  MAX_SPOTS,
+  prng,
+  PRODUCTION_BOOST_MS,
+  ROBBER_MS,
+  SEA_TERRAIN,
+  smooth01,
+  TILE_HEIGHT,
+  TOP,
+  WATER,
+} from './constants';
 import {
   loadPieceModels,
   loadTileModels,
@@ -45,19 +67,79 @@ import {
   type SheepArcSpec,
   type TileModelSet,
 } from './models';
-import { createSheepNodeMaterial, evalSheepSpotState } from './sheepMaterial';
+import { METROPOLIS_COLORS, PLAYER_COLORS, SKY, TERRAIN_COLORS, THEME_CONFIGS } from './palette';
 import {
-  METROPOLIS_COLORS,
-  PLAYER_COLORS,
-  RESOURCE_COLORS,
-  RESOURCE_LABELS,
-  SKY,
-  TERRAIN_COLORS,
-  THEME_CONFIGS,
-} from './palette';
+  barbarianHull,
+  barbarianRingGeometry,
+  barbarianSails,
+  barbarianTrim,
+  box,
+  bridgeGeometry,
+  camelGeometry,
+  cityGeometry,
+  DECORATIONS,
+  edgeMarkerGeometry,
+  fogPadGeometry,
+  harborSignPostGeometry,
+  hexGeometry,
+  knightBannerGeometry,
+  knightGeometry,
+  labelGeometry,
+  leapingFishGeometry,
+  metropolisGeometry,
+  oasisBankGeometry,
+  oasisCrownGeometry,
+  oasisPoolGeometry,
+  oasisTrunkGeometry,
+  pirateHull,
+  pirateSails,
+  riverBankGeometry,
+  riverBendBankGeometry,
+  riverBendWaterGeometry,
+  riverRibbonGeometry,
+  roadGeometry,
+  roadPlinthFillGeometry,
+  roadPlinthRimGeometry,
+  sculptedDialLabelGeometry,
+  seaRingGeometry,
+  settlementGeometry,
+  shipGeometry,
+  shoalPoolGeometry,
+  shoalRippleGeometry,
+  smokePuffGeometry,
+  std,
+  tileMarkerGeometry,
+  tokenGeometry,
+  vertexMarkerGeometry,
+  vertexPlinthFillGeometry,
+  vertexPlinthRimGeometry,
+} from './piece-geometry';
+import { createSheepNodeMaterial, evalSheepSpotState } from './sheepMaterial';
+import { buildFallbackDiceTray, TabletopPropsRig, type TabletopState } from './tabletop-props';
+import type {
+  BoardData,
+  BoardTheme,
+  Highlights,
+  Insets,
+  PickKind,
+  Piece,
+  PieceData,
+  TileHover,
+  WorkshopInteractiveState,
+} from './types';
 
 export type { BoardBackdrop, TabletopState };
-export type BoardTheme = 'day' | 'sunset' | 'night';
+export type {
+  BoardData,
+  BoardTheme,
+  Highlights,
+  Insets,
+  KnightData,
+  PickKind,
+  PieceData,
+  TileHover,
+  WorkshopInteractiveState,
+} from './types';
 
 const THEME_STORAGE_KEY = 'isle.theme';
 const MOTION_STORAGE_KEY = 'isle.motion';
@@ -211,11 +293,6 @@ const DICE_FADE_MS = 280;
 const RESOURCE_BURST_MS = 1060;
 const RESOURCE_BURST_CAP = 48;
 
-function smooth01(x: number): number {
-  const t = Math.max(0, Math.min(1, x));
-  return t * t * (3 - 2 * t);
-}
-
 /** Exact Three.js Y-up quaternion bringing canonical `Prop_DiceSet` face `1..6` straight to `+Y`. */
 function dieFaceUpQuat(face: number, yawRad: number): THREE.Quaternion {
   const qFace = new THREE.Quaternion();
@@ -309,33 +386,7 @@ interface SeaBuoySpot {
   phase: number;
 }
 
-interface FrameEdgeSpec {
-  mx: number;
-  mz: number;
-  nx: number;
-  nz: number;
-  yaw: number;
-}
-
-interface FrameVertexSpec {
-  x: number;
-  z: number;
-  nx: number;
-  nz: number;
-  yaw: number;
-}
-
-export interface WorkshopInteractiveState {
-  enabled: boolean;
-  paintDrag: boolean;
-  conflictTiles?: ReadonlySet<number>;
-  selectedTile?: number | null;
-}
-
-const ECO_ACTIVE_WINDOW_MS = 9500;
-const PRODUCTION_BOOST_MS = 2600;
 const SMOKE_PUFFS_PER_CHIMNEY = 3;
-const smokePuffGeometry = new THREE.IcosahedronGeometry(0.028, 1);
 
 export function readSavedTheme(): BoardTheme {
   try {
@@ -355,85 +406,6 @@ export function saveTheme(t: BoardTheme): void {
   }
 }
 
-/** Static layout as numeric codes (see palette for terrain/harbor codes). */
-export interface BoardData {
-  terrain: number[];
-  numbers: number[];
-  harbors: number[];
-  /** Island per tile: 0 for the sea, 1.. for land. */
-  islands: number[];
-  /** Fishermen mode: coastal fishing grounds with edge id and roll number. */
-  fishingGrounds?: { edge: number; number: number }[];
-  /** Caravans mode: edges forming the Golden River. */
-  riverEdges?: number[];
-  /** Explorers mode: sea tiles holding Pirate Lairs to raid. */
-  pirateLairs?: number[];
-  /** Explorers mode: sea tiles holding Deep Fish Shoals to haul. */
-  deepShoals?: number[];
-  /** Explorers mode: outer-island land tiles holding Spice Villages to trade with. */
-  spiceIslands?: number[];
-}
-
-export interface KnightData {
-  vertex: number;
-  owner: number;
-  level: number;
-  active: boolean;
-}
-
-export interface PieceData {
-  buildings: number[];
-  roads: number[];
-  /** Seafaring: ship owner per edge (or EMPTY). */
-  ships?: number[];
-  robber: number;
-  /** Seafaring: the pirate's sea tile. */
-  pirate?: number | null;
-  /** Citadels: knights on vertices. */
-  knights?: KnightData[];
-  /** Citadels: metropolis vertex per CityTrack (`null` if unclaimed). */
-  metropolises?: (number | null)[];
-  /** Citadels: barbarian fleet progress (0..barbarianSteps), null/undefined when not in Citadels. */
-  barbarianPos?: number | null;
-  barbarianSteps?: number;
-  /** Caravans mode: edge indices holding a camel caravan segment. */
-  camels?: number[];
-  /** Caravans mode: bridge owner per edge (or EMPTY = 255). */
-  bridges?: number[];
-}
-
-export interface TileHover {
-  tile: number;
-  clientX: number;
-  clientY: number;
-}
-
-/** Terrain code of desert (see palette). */
-const DESERT_TERRAIN = 5;
-/** Terrain code of the sea (see palette). */
-const SEA_TERRAIN = 6;
-/** Terrain code of gold field (see palette). */
-const GOLD_TERRAIN = 7;
-/** Terrain code of unexplored fog (see palette). */
-const FOG_TERRAIN = 8;
-/** Height of ships and the pirate above the water plane. */
-const WATER = -0.06;
-
-export type PickKind = 'vertex' | 'edge' | 'tile';
-
-/** Screen space (CSS px) covered by HUD panels on each side. */
-export interface Insets {
-  top: number;
-  right: number;
-  bottom: number;
-  left: number;
-}
-
-export interface Highlights {
-  kind: PickKind;
-  ids: number[];
-}
-
 type Backend = 'WebGPU' | 'WebGL2';
 
 /** Minimal slice of the WebGPU device API we rely on (no @webgpu/types needed). */
@@ -441,942 +413,16 @@ interface DeviceLike {
   lost: Promise<{ reason: string; message: string }>;
 }
 
-const TILE_HEIGHT = 0.22;
-const TOP = TILE_HEIGHT;
-const SQRT3_2 = Math.sqrt(3) / 2;
-const PIPS = [0, 0, 1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1];
 /** Margin (world units) kept visible around the outermost tile centres: tiles, harbors & moat frame. */
 const MARGIN_X = 1.58;
 const MARGIN_Z = 1.42;
-/** Instance capacity for per-spot meshes; covers 5–6 player seafaring boards (165 edges). */
-const MAX_SPOTS = 192;
 const CAMERA_DIR = new THREE.Vector3(0, 10.5, 8.5).normalize();
-const DROP_MS = 420;
-const ROBBER_MS = 550;
-const BARBARIAN_PULSE_MS = 2100;
 /** Pick radius (world units) per target kind. */
 const PICK_RADIUS: Record<PickKind, number> = { vertex: 0.38, edge: 0.32, tile: 0.9 };
 const TILE_HOVER_RADIUS = 0.98;
-const ACCENT = 0xf0b429;
-
-const lattice = (x: number, y: number): [number, number] => [x * SQRT3_2, y * 0.5];
-const easeOutBack = (t: number) => 1 + 2.2 * (t - 1) ** 3 + 1.2 * (t - 1) ** 2;
-const easeInOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
-
-/** Small deterministic PRNG so decorations stay put between renders. */
-function prng(seed: number) {
-  let s = seed >>> 0 || 1;
-  return () => {
-    s ^= s << 13;
-    s ^= s >>> 17;
-    s ^= s << 5;
-    return (s >>> 0) / 4294967296;
-  };
-}
-
-const HEX_LATTICE_NEIGHBORS: readonly [number, number][] = [
-  [1, -3],
-  [2, 0],
-  [1, 3],
-  [-1, 3],
-  [-2, 0],
-  [-1, -3],
-];
-
-const HEX_CORNER_OFFSETS: readonly [number, number][] = [
-  [0, -2],
-  [1, -1],
-  [1, 1],
-  [0, 2],
-  [-1, 1],
-  [-1, -1],
-];
-
-function chaikinClosedLoop(pts: readonly [number, number][], iterations = 2): [number, number][] {
-  let cur: [number, number][] = pts.map(([x, z]) => [x, z]);
-  for (let it = 0; it < iterations; it++) {
-    const n = cur.length;
-    if (n < 3) break;
-    const next: [number, number][] = [];
-    for (let i = 0; i < n; i++) {
-      const a = cur[i];
-      const b = cur[(i + 1) % n];
-      next.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]]);
-      next.push([0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]]);
-    }
-    cur = next;
-  }
-  return cur;
-}
-
-/**
- * Extracts exact closed coastal boundary loops (clockwise around islands, counter-clockwise
- * around enclosed inner lagoons) and builds smooth concave-bay-hugging sand beach &
- * turquoise coral-reef shallow ribbons with zero bay bridging and zero strait overlap.
- */
-function buildCoastalShorelineGeometries(
-  topology: Topology,
-  vertexXZ: readonly [number, number][],
-  terrain: readonly number[],
-): { beach: THREE.BufferGeometry; shallows: THREE.BufferGeometry } {
-  const halfEdges = new Map<string, [number, number]>();
-  const numTiles = Math.min(terrain.length, Math.floor(topology.tilePos.length / 2));
-
-  for (let t = 0; t < numTiles; t++) {
-    const code = terrain[t];
-    if (code === undefined || code < 0 || code === SEA_TERRAIN || code === FOG_TERRAIN) continue;
-    for (let k = 0; k < 6; k++) {
-      const va = topology.tileVertices[t * 6 + k];
-      const vb = topology.tileVertices[t * 6 + ((k + 1) % 6)];
-      halfEdges.set(`${va}:${vb}`, [va, vb]);
-    }
-  }
-
-  const nextVertex = new Map<number, number>();
-  for (const [va, vb] of halfEdges.values()) {
-    if (!halfEdges.has(`${vb}:${va}`)) {
-      nextVertex.set(va, vb);
-    }
-  }
-
-  const visited = new Set<number>();
-  const rawLoops: [number, number][][] = [];
-  for (const startV of nextVertex.keys()) {
-    if (visited.has(startV)) continue;
-    const loop: [number, number][] = [];
-    let cur: number | undefined = startV;
-    while (cur !== undefined && !visited.has(cur)) {
-      visited.add(cur);
-      const pt = vertexXZ[cur];
-      if (pt) loop.push(pt);
-      cur = nextVertex.get(cur);
-    }
-    if (loop.length >= 3) rawLoops.push(loop);
-  }
-
-  const beachPos: number[] = [];
-  const beachCol: number[] = [];
-  const shalPos: number[] = [];
-  const shalCol: number[] = [];
-
-  const cSandDry = new THREE.Color(0xdec793);
-  const cSandBerm = new THREE.Color(0xebd8ac);
-  const cSandWet = new THREE.Color(0xb69661);
-  const cSurfFoam = new THREE.Color(0xe4f8fb);
-  const cShalSurf = new THREE.Color(0xbaf6fa);
-  const cShalReef = new THREE.Color(0x1fb3c3);
-  const cShalDeep = new THREE.Color(0x186e8b);
-
-  const pushTri3 = (
-    posOut: number[],
-    colOut: number[],
-    a: [number, number, number],
-    ca: [number, number, number],
-    b: [number, number, number],
-    cb: [number, number, number],
-    c: [number, number, number],
-    cc: [number, number, number],
-  ) => {
-    posOut.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    colOut.push(ca[0], ca[1], ca[2], cb[0], cb[1], cb[2], cc[0], cc[1], cc[2]);
-  };
-
-  const pushTri4 = (
-    posOut: number[],
-    colOut: number[],
-    a: [number, number, number],
-    ca: [number, number, number, number],
-    b: [number, number, number],
-    cb: [number, number, number, number],
-    c: [number, number, number],
-    cc: [number, number, number, number],
-  ) => {
-    posOut.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
-    colOut.push(ca[0], ca[1], ca[2], ca[3], cb[0], cb[1], cb[2], cb[3], cc[0], cc[1], cc[2], cc[3]);
-  };
-
-  for (const rawLoop of rawLoops) {
-    const pts = chaikinClosedLoop(rawLoop, 2);
-    const n = pts.length;
-    if (n < 3) continue;
-
-    const segNorms: [number, number][] = [];
-    for (let i = 0; i < n; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % n];
-      const dx = b[0] - a[0];
-      const dz = b[1] - a[1];
-      const len = Math.hypot(dx, dz) || 1;
-      segNorms.push([dz / len, -dx / len]);
-    }
-
-    const vNorms: [number, number][] = [];
-    const arcS: number[] = [0];
-    for (let i = 0; i < n; i++) {
-      const nPrev = segNorms[(i - 1 + n) % n];
-      const nCur = segNorms[i];
-      let bx = nPrev[0] + nCur[0];
-      let bz = nPrev[1] + nCur[1];
-      const bLen = Math.hypot(bx, bz);
-      if (bLen > 1e-5) {
-        bx /= bLen;
-        bz /= bLen;
-      } else {
-        bx = nCur[0];
-        bz = nCur[1];
-      }
-      const dot = Math.max(0.68, bx * nCur[0] + bz * nCur[1]);
-      const miter = Math.min(1.24, 1 / dot);
-      vNorms.push([bx * miter, bz * miter]);
-      if (i > 0) {
-        arcS.push(arcS[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-      }
-    }
-
-    const beachRings: [number, number, number][][] = [[], [], [], []];
-    const beachRingCols: [number, number, number][][] = [[], [], [], []];
-    const shalRings: [number, number, number][][] = [[], [], []];
-    const shalRingCols: [number, number, number, number][][] = [[], [], []];
-
-    for (let i = 0; i < n; i++) {
-      const [px, pz] = pts[i];
-      const [nx, nz] = vNorms[i];
-      const s = arcS[i];
-      const swash = Math.sin(s * 2.4 + px * 0.7) * 0.016 + Math.cos(s * 4.1 - pz * 0.6) * 0.009;
-      const reefWave = Math.sin(s * 1.65 - px * 0.5) * 0.024;
-      const shade = 0.96 + 0.04 * Math.sin(s * 3.1 + 1.2);
-
-      beachRings[0].push([px - nx * 0.18, 0.004, pz - nz * 0.18]);
-      beachRings[1].push([px + nx * (0.045 + swash * 0.35), -0.008, pz + nz * (0.045 + swash * 0.35)]);
-      beachRings[2].push([px + nx * (0.165 + swash), -0.068, pz + nz * (0.165 + swash)]);
-      beachRings[3].push([px + nx * (0.255 + swash * 1.25), -0.118, pz + nz * (0.255 + swash * 1.25)]);
-
-      beachRingCols[0].push([cSandDry.r * shade, cSandDry.g * shade, cSandDry.b * shade]);
-      beachRingCols[1].push([cSandBerm.r * shade, cSandBerm.g * shade, cSandBerm.b * shade]);
-      beachRingCols[2].push([cSandWet.r * shade, cSandWet.g * shade, cSandWet.b * shade]);
-      beachRingCols[3].push([cSurfFoam.r, cSurfFoam.g, cSurfFoam.b]);
-
-      shalRings[0].push([px + nx * (0.195 + swash), -0.114, pz + nz * (0.195 + swash)]);
-      shalRings[1].push([px + nx * (0.355 + reefWave), -0.129, pz + nz * (0.355 + reefWave)]);
-      shalRings[2].push([px + nx * (0.545 + reefWave * 1.2), -0.137, pz + nz * (0.545 + reefWave * 1.2)]);
-
-      const foamPulse = 0.68 + 0.16 * Math.sin(s * 3.8 + pz);
-      shalRingCols[0].push([cShalSurf.r, cShalSurf.g, cShalSurf.b, foamPulse]);
-      shalRingCols[1].push([cShalReef.r, cShalReef.g, cShalReef.b, 0.56]);
-      shalRingCols[2].push([cShalDeep.r, cShalDeep.g, cShalDeep.b, 0.0]);
-    }
-
-    for (let band = 0; band < 3; band++) {
-      const r0 = beachRings[band];
-      const r1 = beachRings[band + 1];
-      const c0 = beachRingCols[band];
-      const c1 = beachRingCols[band + 1];
-      for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n;
-        pushTri3(beachPos, beachCol, r0[i], c0[i], r0[j], c0[j], r1[i], c1[i]);
-        pushTri3(beachPos, beachCol, r0[j], c0[j], r1[j], c1[j], r1[i], c1[i]);
-      }
-    }
-
-    for (let band = 0; band < 2; band++) {
-      const r0 = shalRings[band];
-      const r1 = shalRings[band + 1];
-      const c0 = shalRingCols[band];
-      const c1 = shalRingCols[band + 1];
-      for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n;
-        pushTri4(shalPos, shalCol, r0[i], c0[i], r0[j], c0[j], r1[i], c1[i]);
-        pushTri4(shalPos, shalCol, r0[j], c0[j], r1[j], c1[j], r1[i], c1[i]);
-      }
-    }
-  }
-
-  const beach = new THREE.BufferGeometry();
-  if (beachPos.length) {
-    beach.setAttribute('position', new THREE.Float32BufferAttribute(beachPos, 3));
-    beach.setAttribute('color', new THREE.Float32BufferAttribute(beachCol, 3));
-    beach.computeVertexNormals();
-  }
-
-  const shallows = new THREE.BufferGeometry();
-  if (shalPos.length) {
-    shallows.setAttribute('position', new THREE.Float32BufferAttribute(shalPos, 3));
-    shallows.setAttribute('color', new THREE.Float32BufferAttribute(shalCol, 4));
-    shallows.computeVertexNormals();
-  }
-
-  return { beach, shallows };
-}
-
-/**
- * Expands `BoardCells` by 1 ring of outer-sea `MoatCells` (`BoardCells ∪ MoatCells`)
- * and extracts the ordered outer boundary edges, joint vertices, and 4 corner compass spots.
- */
-function computeMoatFrameBoundary(topology: Topology): {
-  unionCells: [number, number][];
-  edges: FrameEdgeSpec[];
-  joints: FrameVertexSpec[];
-  compassIndices: number[];
-  maxAbsX: number;
-  maxAbsZ: number;
-} {
-  const unionMap = new Map<string, [number, number]>();
-  for (let i = 0; i < topology.tilePos.length; i += 2) {
-    const cx = topology.tilePos[i];
-    const cy = topology.tilePos[i + 1];
-    unionMap.set(`${cx},${cy}`, [cx, cy]);
-    for (const [dx, dy] of HEX_LATTICE_NEIGHBORS) {
-      const nx = cx + dx;
-      const ny = cy + dy;
-      unionMap.set(`${nx},${ny}`, [nx, ny]);
-    }
-  }
-
-  const nextCorner = new Map<string, { toKey: string; a: [number, number]; b: [number, number] }>();
-  for (const [cx, cy] of unionMap.values()) {
-    for (let k = 0; k < 6; k++) {
-      const [ndx, ndy] = HEX_LATTICE_NEIGHBORS[k];
-      if (unionMap.has(`${cx + ndx},${cy + ndy}`)) continue;
-      const c0 = HEX_CORNER_OFFSETS[k];
-      const c1 = HEX_CORNER_OFFSETS[(k + 1) % 6];
-      const ax = cx + c0[0];
-      const ay = cy + c0[1];
-      const bx = cx + c1[0];
-      const by = cy + c1[1];
-      nextCorner.set(`${ax},${ay}`, { toKey: `${bx},${by}`, a: lattice(ax, ay), b: lattice(bx, by) });
-    }
-  }
-
-  const visited = new Set<string>();
-  let bestLoop: [number, number][] = [];
-  let bestSpan = -1;
-
-  for (const startKey of nextCorner.keys()) {
-    if (visited.has(startKey)) continue;
-    const pts: [number, number][] = [];
-    let cur: string | undefined = startKey;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    while (cur !== undefined && !visited.has(cur)) {
-      visited.add(cur);
-      const step = nextCorner.get(cur);
-      if (!step) break;
-      pts.push(step.a);
-      if (step.a[0] < minX) minX = step.a[0];
-      if (step.a[0] > maxX) maxX = step.a[0];
-      cur = step.toKey;
-    }
-    const span = maxX - minX;
-    if (pts.length >= 6 && span > bestSpan) {
-      bestSpan = span;
-      bestLoop = pts;
-    }
-  }
-
-  const edges: FrameEdgeSpec[] = [];
-  const joints: FrameVertexSpec[] = [];
-  let maxAbsX = 0;
-  let maxAbsZ = 0;
-  const n = bestLoop.length;
-
-  for (let i = 0; i < n; i++) {
-    const a = bestLoop[i];
-    const b = bestLoop[(i + 1) % n];
-    const dx = b[0] - a[0];
-    const dz = b[1] - a[1];
-    const len = Math.hypot(dx, dz) || 1;
-    const nx = dz / len;
-    const nz = -dx / len;
-    edges.push({
-      mx: (a[0] + b[0]) * 0.5,
-      mz: (a[1] + b[1]) * 0.5,
-      nx,
-      nz,
-      yaw: Math.atan2(nx, nz),
-    });
-    if (Math.abs(a[0]) > maxAbsX) maxAbsX = Math.abs(a[0]);
-    if (Math.abs(a[1]) > maxAbsZ) maxAbsZ = Math.abs(a[1]);
-  }
-
-  for (let i = 0; i < n; i++) {
-    const prevE = edges[(i - 1 + n) % n];
-    const curE = edges[i];
-    let bx = prevE.nx + curE.nx;
-    let bz = prevE.nz + curE.nz;
-    const bl = Math.hypot(bx, bz) || 1;
-    bx /= bl;
-    bz /= bl;
-    joints.push({
-      x: bestLoop[i][0],
-      z: bestLoop[i][1],
-      nx: bx,
-      nz: bz,
-      yaw: Math.atan2(bx, bz),
-    });
-  }
-
-  // Pick 4 distinct outer convex vertices closest to NW, NE, SE, SW quadrant diagonals
-  const quadDirs: readonly [number, number][] = [
-    [-0.7071, -0.7071],
-    [0.7071, -0.7071],
-    [0.7071, 0.7071],
-    [-0.7071, 0.7071],
-  ];
-  const compassIndices: number[] = [];
-  for (const [qx, qz] of quadDirs) {
-    let bestIdx = -1;
-    let bestScore = -Infinity;
-    for (let i = 0; i < n; i++) {
-      if (compassIndices.includes(i)) continue;
-      const prevE = edges[(i - 1 + n) % n];
-      const curE = edges[i];
-      // Outward normals turning clockwise (`cross >= -0.05`) mark outer convex corners
-      const cross = prevE.nx * curE.nz - prevE.nz * curE.nx;
-      if (cross < -0.05) continue;
-      const score = joints[i].x * qx + joints[i].z * qz;
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
-    }
-    if (bestIdx >= 0) compassIndices.push(bestIdx);
-  }
-
-  return { unionCells: [...unionMap.values()], edges, joints, compassIndices, maxAbsX, maxAbsZ };
-}
-
-function std(color: number, extra: Partial<THREE.MeshStandardMaterialParameters> = {}) {
-  return new THREE.MeshStandardMaterial({ color, roughness: 0.85, flatShading: true, ...extra });
-}
 
 function createRenderer(forceWebGL: boolean) {
   return new THREE.WebGPURenderer({ antialias: true, forceWebGL });
-}
-
-// ---- shared geometry ----
-const hexGeometry = new THREE.CylinderGeometry(0.97, 0.97, TILE_HEIGHT, 6);
-
-function prism(width: number, height: number, depth: number) {
-  const shape = new THREE.Shape();
-  shape.moveTo(-width / 2, 0);
-  shape.lineTo(width / 2, 0);
-  shape.lineTo(0, height);
-  shape.closePath();
-  const g = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: false });
-  g.translate(0, 0, -depth / 2);
-  return g;
-}
-
-function box(w: number, h: number, d: number, x: number, y: number, z: number) {
-  return new THREE.BoxGeometry(w, h, d).translate(x, y, z).toNonIndexed();
-}
-
-const settlementGeometry = mergeGeometries([
-  box(0.24, 0.18, 0.24, 0, 0.09, 0),
-  prism(0.31, 0.16, 0.26).translate(0, 0.18, 0),
-])!;
-
-const cityGeometry = mergeGeometries([
-  box(0.44, 0.18, 0.26, 0, 0.09, 0),
-  box(0.2, 0.36, 0.26, -0.12, 0.18, 0),
-  prism(0.28, 0.14, 0.26).translate(0.11, 0.18, 0),
-  prism(0.25, 0.12, 0.28).translate(-0.12, 0.36, 0),
-])!;
-
-/** Citadels: armored knight figure on a hexagonal plinth. */
-const knightGeometry = mergeGeometries([
-  new THREE.CylinderGeometry(0.15, 0.17, 0.07, 6).translate(0, 0.035, 0).toNonIndexed(),
-  new THREE.CylinderGeometry(0.085, 0.12, 0.22, 6).translate(0, 0.18, 0).toNonIndexed(),
-  new THREE.SphereGeometry(0.085, 8, 6).translate(0, 0.33, 0).toNonIndexed(),
-  box(0.04, 0.11, 0.14, 0, 0.4, 0),
-])!;
-
-/** Golden banner/halo marking an active knight. */
-const knightBannerGeometry = mergeGeometries([
-  new THREE.RingGeometry(0.18, 0.24, 6, 1, Math.PI / 6).rotateX(-Math.PI / 2).translate(0, 0.015, 0).toNonIndexed(),
-  new THREE.OctahedronGeometry(0.065, 0).translate(0, 0.52, 0).toNonIndexed(),
-])!;
-
-/** Citadels: golden arch spire crowning a Metropolis city. */
-const metropolisGeometry = mergeGeometries([
-  box(0.48, 0.06, 0.32, 0, 0.42, 0),
-  new THREE.ConeGeometry(0.14, 0.32, 6).translate(-0.12, 0.61, 0).toNonIndexed(),
-  new THREE.OctahedronGeometry(0.07, 0).translate(0.11, 0.52, 0).toNonIndexed(),
-])!;
-
-const roadGeometry = new THREE.BoxGeometry(0.64, 0.09, 0.12);
-
-/** Caravans: arched stone bridge with raised span and twin side parapets. */
-const bridgeGeometry = mergeGeometries([
-  box(0.11, 0.1, 0.22, -0.28, 0.05, 0),
-  box(0.11, 0.1, 0.22, 0.28, 0.05, 0),
-  new THREE.BoxGeometry(0.2, 0.052, 0.19).rotateZ(0.28).translate(-0.165, 0.112, 0).toNonIndexed(),
-  new THREE.BoxGeometry(0.2, 0.052, 0.19).rotateZ(-0.28).translate(0.165, 0.112, 0).toNonIndexed(),
-  box(0.2, 0.054, 0.19, 0, 0.145, 0),
-  new THREE.BoxGeometry(0.2, 0.048, 0.032).rotateZ(0.28).translate(-0.165, 0.158, -0.086).toNonIndexed(),
-  new THREE.BoxGeometry(0.2, 0.048, 0.032).rotateZ(0.28).translate(-0.165, 0.158, 0.086).toNonIndexed(),
-  new THREE.BoxGeometry(0.2, 0.048, 0.032).rotateZ(-0.28).translate(0.165, 0.158, -0.086).toNonIndexed(),
-  new THREE.BoxGeometry(0.2, 0.048, 0.032).rotateZ(-0.28).translate(0.165, 0.158, 0.086).toNonIndexed(),
-  box(0.21, 0.05, 0.034, 0, 0.192, -0.086),
-  box(0.21, 0.05, 0.034, 0, 0.192, 0.086),
-  box(0.045, 0.075, 0.045, -0.285, 0.132, -0.088),
-  box(0.045, 0.075, 0.045, -0.285, 0.132, 0.088),
-  box(0.045, 0.075, 0.045, 0.285, 0.132, -0.088),
-  box(0.045, 0.075, 0.045, 0.285, 0.132, 0.088),
-  box(0.046, 0.072, 0.046, 0, 0.208, -0.088),
-  box(0.046, 0.072, 0.046, 0, 0.208, 0.088),
-])!;
-
-/** Caravans: low-poly twin-hump 3D camel facing +x. */
-const camelGeometry = mergeGeometries([
-  box(0.036, 0.15, 0.036, 0.088, 0.075, -0.038),
-  box(0.036, 0.15, 0.036, 0.088, 0.075, 0.038),
-  box(0.038, 0.15, 0.036, -0.088, 0.075, -0.038),
-  box(0.038, 0.15, 0.036, -0.088, 0.075, 0.038),
-  box(0.245, 0.11, 0.115, 0, 0.188, 0),
-  new THREE.ConeGeometry(0.056, 0.105, 6).translate(-0.058, 0.292, 0).toNonIndexed(),
-  new THREE.ConeGeometry(0.056, 0.11, 6).translate(0.052, 0.295, 0).toNonIndexed(),
-  new THREE.BoxGeometry(0.062, 0.145, 0.058).rotateZ(-0.26).translate(0.142, 0.248, 0).toNonIndexed(),
-  box(0.105, 0.056, 0.056, 0.196, 0.332, 0),
-  box(0.044, 0.042, 0.044, 0.252, 0.324, 0),
-  box(0.02, 0.032, 0.02, 0.16, 0.372, -0.02),
-  box(0.02, 0.032, 0.02, 0.16, 0.372, 0.02),
-  new THREE.BoxGeometry(0.024, 0.085, 0.024).rotateZ(-0.22).translate(-0.134, 0.175, 0).toNonIndexed(),
-])!;
-
-/** Caravans: winding S-curved river water ribbon & golden bank bed along one hex edge (-0.5..0.5). */
-const riverBankGeometry = mergeGeometries([
-  new THREE.BoxGeometry(0.36, 0.024, 0.27).rotateY(-0.105).translate(-0.33, 0, 0.018).toNonIndexed(),
-  new THREE.BoxGeometry(0.38, 0.024, 0.27).rotateY(0.2).translate(0, 0, 0).toNonIndexed(),
-  new THREE.BoxGeometry(0.36, 0.024, 0.27).rotateY(-0.105).translate(0.33, 0, -0.018).toNonIndexed(),
-])!;
-const riverRibbonGeometry = mergeGeometries([
-  new THREE.BoxGeometry(0.36, 0.02, 0.155).rotateY(-0.105).translate(-0.33, 0, 0.018).toNonIndexed(),
-  new THREE.BoxGeometry(0.38, 0.02, 0.155).rotateY(0.2).translate(0, 0, 0).toNonIndexed(),
-  new THREE.BoxGeometry(0.36, 0.02, 0.155).rotateY(-0.105).translate(0.33, 0, -0.018).toNonIndexed(),
-])!;
-const riverBendBankGeometry = new THREE.CylinderGeometry(0.135, 0.145, 0.024, 12);
-const riverBendWaterGeometry = new THREE.CylinderGeometry(0.082, 0.088, 0.02, 12);
-const oasisBankGeometry = new THREE.CylinderGeometry(0.33, 0.37, 0.02, 16);
-const oasisPoolGeometry = new THREE.CylinderGeometry(0.25, 0.26, 0.024, 16);
-const oasisTrunkGeometry = mergeGeometries([
-  new THREE.CylinderGeometry(0.026, 0.038, 0.15, 6).translate(0, 0.075, 0).toNonIndexed(),
-  new THREE.CylinderGeometry(0.022, 0.028, 0.14, 6).rotateZ(-0.16).translate(0.014, 0.21, 0).toNonIndexed(),
-  new THREE.CylinderGeometry(0.018, 0.022, 0.13, 6).rotateZ(-0.28).translate(0.042, 0.33, 0).toNonIndexed(),
-])!;
-const oasisCrownGeometry = mergeGeometries([
-  ...[0, 1, 2, 3, 4].map((i) =>
-    new THREE.ConeGeometry(0.055, 0.24, 4)
-      .scale(0.32, 1, 1)
-      .rotateZ(-1.22)
-      .translate(0.1, -0.01, 0)
-      .rotateY((i * Math.PI * 2) / 5)
-      .translate(0.058, 0.395, 0)
-      .toNonIndexed(),
-  ),
-  new THREE.SphereGeometry(0.036, 6, 5).translate(0.058, 0.375, 0).toNonIndexed(),
-])!;
-/** Flat triangle pointing +x (a bow), `length` long, `width` wide, `thickness` high. */
-function bow(width: number, length: number, thickness: number) {
-  return prism(width, length, thickness).rotateX(Math.PI / 2).rotateY(Math.PI / 2);
-}
-
-const mast = (r: number, h: number, x: number, y: number) => new THREE.CylinderGeometry(r, r, h, 6).translate(x, y, 0).toNonIndexed();
-
-/** A small boat: hull, bow, cabin, mast and sail; bow along +x. */
-const shipGeometry = mergeGeometries([
-  box(0.4, 0.09, 0.17, 0, 0.045, 0),
-  bow(0.17, 0.12, 0.09).translate(0.2, 0.045, 0),
-  box(0.12, 0.07, 0.11, -0.11, 0.125, 0),
-  mast(0.012, 0.36, 0.04, 0.27),
-  box(0.02, 0.22, 0.2, 0.06, 0.3, 0),
-])!;
-/** The pirate: a bigger, dark ship with two sails. */
-const pirateHull = mergeGeometries([
-  box(0.56, 0.12, 0.24, 0, 0.06, 0),
-  bow(0.24, 0.16, 0.12).translate(0.28, 0.06, 0),
-  box(0.16, 0.1, 0.2, -0.2, 0.17, 0),
-  mast(0.015, 0.5, 0.08, 0.37),
-  mast(0.013, 0.36, -0.1, 0.3),
-])!;
-const pirateSails = mergeGeometries([box(0.025, 0.3, 0.28, 0.1, 0.4, 0), box(0.022, 0.2, 0.2, -0.08, 0.32, 0)])!;
-/** Citadels: menacing black-sail barbarian warship approaching from the outer sea. */
-const barbarianHull = mergeGeometries([
-  box(0.74, 0.14, 0.28, 0, 0.07, 0),
-  bow(0.28, 0.22, 0.14).translate(0.37, 0.07, 0),
-  box(0.05, 0.24, 0.05, 0.46, 0.2, 0),
-  box(0.22, 0.13, 0.24, -0.26, 0.2, 0),
-  mast(0.018, 0.62, 0.12, 0.44),
-  mast(0.015, 0.46, -0.14, 0.36),
-  box(0.025, 0.025, 0.38, 0.12, 0.58, 0),
-  box(0.022, 0.022, 0.28, -0.14, 0.46, 0),
-])!;
-const barbarianSails = mergeGeometries([
-  box(0.028, 0.2, 0.36, 0.14, 0.52, 0),
-  box(0.026, 0.16, 0.3, 0.15, 0.35, -0.02),
-  box(0.025, 0.24, 0.26, -0.12, 0.39, 0),
-  box(0.16, 0.045, 0.02, 0.04, 0.74, 0),
-])!;
-const barbarianTrim = mergeGeometries([
-  box(0.46, 0.055, 0.31, 0.02, 0.13, 0),
-  new THREE.OctahedronGeometry(0.065, 0).translate(0.34, 0.22, 0).toNonIndexed(),
-])!;
-const barbarianRingGeometry = new THREE.RingGeometry(0.5, 0.65, 6, 1, Math.PI / 6).rotateX(-Math.PI / 2);
-const seaRingGeometry = new THREE.RingGeometry(0.9, 0.97, 6, 1, Math.PI / 6).rotateX(-Math.PI / 2);
-const fogPadGeometry = new THREE.CylinderGeometry(0.92, 0.96, 0.06, 6);
-const tokenGeometry = new THREE.CylinderGeometry(0.25, 0.25, 0.05, 24);
-const labelGeometry = new THREE.PlaneGeometry(0.5, 0.5).rotateX(-Math.PI / 2);
-const sculptedDialLabelGeometry = new THREE.CircleGeometry(0.184, 32).rotateX(-Math.PI / 2);
-const harborSignPostGeometry = new THREE.CylinderGeometry(0.013, 0.017, 0.42, 8);
-const vertexPlinthRimGeometry = new THREE.CylinderGeometry(0.258, 0.274, 0.014, 6).rotateY(Math.PI / 6);
-const vertexPlinthFillGeometry = new THREE.CylinderGeometry(0.228, 0.244, 0.02, 6).rotateY(Math.PI / 6);
-const roadPlinthRimGeometry = mergeGeometries([
-  box(0.226, 0.014, 0.236, -0.168, 0.007, 0),
-  box(0.226, 0.014, 0.236, 0.168, 0.007, 0),
-])!;
-const roadPlinthFillGeometry = mergeGeometries([
-  box(0.214, 0.019, 0.204, -0.168, 0.0095, 0),
-  box(0.214, 0.019, 0.204, 0.168, 0.0095, 0),
-])!;
-const vertexMarkerGeometry = new THREE.CylinderGeometry(0.155, 0.155, 0.052, 20);
-const edgeMarkerGeometry = new THREE.BoxGeometry(0.5, 0.05, 0.14);
-const tileMarkerGeometry = new THREE.RingGeometry(0.72, 0.86, 6, 1, Math.PI / 6).rotateX(-Math.PI / 2);
-const shoalPoolGeometry = new THREE.CircleGeometry(0.35, 20).rotateX(-Math.PI / 2);
-const shoalRippleGeometry = mergeGeometries([
-  new THREE.RingGeometry(0.17, 0.215, 20).rotateX(-Math.PI / 2).toNonIndexed(),
-  new THREE.RingGeometry(0.3, 0.355, 24).rotateX(-Math.PI / 2).toNonIndexed(),
-])!;
-const leapingFishGeometry = mergeGeometries([
-  new THREE.ConeGeometry(0.038, 0.115, 6).rotateZ(-Math.PI / 2).translate(0.055, 0, 0).toNonIndexed(),
-  new THREE.ConeGeometry(0.038, 0.135, 6).rotateZ(Math.PI / 2).translate(-0.065, 0, 0).toNonIndexed(),
-  new THREE.ConeGeometry(0.05, 0.08, 4).scale(1, 1, 0.28).rotateZ(-Math.PI / 2).translate(-0.15, 0.006, 0).toNonIndexed(),
-  new THREE.ConeGeometry(0.024, 0.05, 4).scale(1.2, 1, 0.25).translate(-0.008, 0.045, 0).toNonIndexed(),
-])!;
-
-interface Decoration {
-  geometry: THREE.BufferGeometry;
-  material: THREE.Material;
-  count: number;
-  scale: [number, number];
-  squash?: number;
-  y?: number;
-  radius?: [number, number];
-  /** Optional cap stacked on each instance (snow on peaks). */
-  cap?: { geometry: THREE.BufferGeometry; material: THREE.Material };
-}
-
-const DECORATIONS: Record<number, Decoration> = {
-  0: { geometry: new THREE.DodecahedronGeometry(0.12, 0), material: std(0x9b4a2a), count: 4, scale: [0.8, 1.2], squash: 0.6 },
-  1: { geometry: new THREE.ConeGeometry(0.13, 0.42, 6).translate(0, 0.21, 0), material: std(0x1f5e36), count: 6, scale: [0.75, 1.2] },
-  2: { geometry: new THREE.IcosahedronGeometry(0.075, 0).translate(0, 0.06, 0), material: std(0xf7f7f2), count: 4, scale: [0.9, 1.15] },
-  3: { geometry: new THREE.ConeGeometry(0.09, 0.22, 5).translate(0, 0.11, 0), material: std(0xc99a2e), count: 5, scale: [0.85, 1.15] },
-  4: {
-    geometry: new THREE.ConeGeometry(0.28, 0.6, 5).translate(0, 0.3, 0),
-    material: std(0x6f747d),
-    count: 3,
-    scale: [0.75, 1.15],
-    cap: { geometry: new THREE.ConeGeometry(0.108, 0.23, 5).translate(0, 0.485, 0), material: std(0xf4f6f8) },
-  },
-  5: { geometry: new THREE.SphereGeometry(0.25, 8, 5), material: std(0xd8c08a), count: 2, scale: [0.8, 1.2], squash: 0.3 },
-  7: {
-    geometry: new THREE.OctahedronGeometry(0.1, 0).translate(0, 0.06, 0),
-    material: std(0xffcf3a, { metalness: 0.55, roughness: 0.25, emissive: 0x6b4a00 }),
-    count: 7,
-    scale: [0.8, 1.4],
-    squash: 0.75,
-  },
-  8: {
-    geometry: new THREE.DodecahedronGeometry(0.26, 1).translate(0, 0.14, 0),
-    material: std(0xdcebf5, { roughness: 0.92, emissive: 0x162b3a }),
-    count: 5,
-    scale: [0.85, 1.35],
-    squash: 0.55,
-    y: -0.05,
-    radius: [0.06, 0.46],
-  },
-};
-
-function canvasTexture(draw: (ctx: CanvasRenderingContext2D, size: number) => void, size = 128) {
-  const c = document.createElement('canvas');
-  c.width = c.height = size;
-  draw(c.getContext('2d')!, size);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 8;
-  return t;
-}
-
-function numberTexture(n: number, terrainCode?: number) {
-  if (terrainCode === undefined) {
-    return canvasTexture((ctx, size) => {
-      const c = size / 2;
-      const red = n === 6 || n === 8;
-
-      const grad = ctx.createRadialGradient(c, c - 14, 14, c, c, 122);
-      grad.addColorStop(0, '#fffcf2');
-      grad.addColorStop(0.78, '#f9f0da');
-      grad.addColorStop(1, '#eadbc0');
-      ctx.beginPath();
-      ctx.arc(c, c, 124, 0, Math.PI * 2);
-      ctx.fillStyle = grad;
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(c, c, 115, 0, Math.PI * 2);
-      ctx.lineWidth = red ? 4.5 : 3;
-      ctx.strokeStyle = red ? 'rgba(198, 34, 40, 0.52)' : 'rgba(148, 108, 42, 0.42)';
-      ctx.stroke();
-
-      ctx.fillStyle = red ? '#c62026' : '#181d24';
-      ctx.font = `900 ${red ? 124 : 112}px system-ui, -apple-system, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(String(n), c, c - 14);
-
-      const pips = PIPS[n] ?? 0;
-      const pipR = red ? 7.8 : 6.8;
-      const pipStep = red ? 21 : 19;
-      for (let i = 0; i < pips; i++) {
-        ctx.beginPath();
-        ctx.arc(c + (i - (pips - 1) / 2) * pipStep, c + 64, pipR, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }, 256);
-  }
-
-  const tag = TERRAIN_SHORT_BADGE[terrainCode] ?? '';
-  const accentNum =
-    terrainCode >= 0 && terrainCode < RESOURCE_COLORS.length
-      ? RESOURCE_COLORS[terrainCode]
-      : terrainCode === GOLD_TERRAIN
-        ? 0xf2b938
-        : 0x3d5163;
-  const accent = `#${accentNum.toString(16).padStart(6, '0')}`;
-
-  return canvasTexture((ctx, size) => {
-    const c = size / 2;
-    const red = n === 6 || n === 8;
-
-    if (tag) {
-      roundedPill(ctx, c - 46, 22, 92, 44, 22);
-      ctx.fillStyle = '#141c24';
-      ctx.fill();
-      ctx.lineWidth = 4;
-      ctx.strokeStyle = accent;
-      ctx.stroke();
-
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '900 28px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText(tag, c, 45);
-    }
-
-    ctx.fillStyle = red ? '#b8322a' : '#1f2328';
-    ctx.font = `900 ${red ? 92 : 84}px system-ui, -apple-system, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(String(n), c, 128);
-
-    const pips = PIPS[n] ?? 0;
-    for (let i = 0; i < pips; i++) {
-      ctx.beginPath();
-      ctx.arc(c + (i - (pips - 1) / 2) * 18, 194, 6.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }, 256);
-}
-
-function seatEmblemTexture(owner: number) {
-  const sym = SEAT_SYMBOLS[owner] ?? SEAT_SYMBOLS[owner % SEAT_SYMBOLS.length];
-  const borderHex = `#${(PLAYER_COLORS[owner] ?? 0xffffff).toString(16).padStart(6, '0')}`;
-  return canvasTexture((ctx, size) => {
-    const c = size / 2;
-    roundedPill(ctx, 10, 20, size - 20, size - 40, (size - 40) / 2);
-    ctx.fillStyle = '#090f14';
-    ctx.fill();
-
-    roundedPill(ctx, 16, 26, size - 32, size - 52, (size - 52) / 2);
-    ctx.fillStyle = '#121b24';
-    ctx.fill();
-    ctx.lineWidth = 9;
-    ctx.strokeStyle = borderHex;
-    ctx.stroke();
-
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '900 48px "Segoe UI Symbol", "Apple Symbols", "Noto Sans Symbols 2", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'alphabetic';
-    const m = ctx.measureText(sym);
-    const y = m.actualBoundingBoxAscent > 0 ? c + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2 : c + 17;
-    ctx.fillText(sym, c, y);
-  }, 128);
-}
-
-function roundedPill(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
-
-function harborTexture(code: number) {
-  return canvasTexture((ctx, size) => {
-    const c = size / 2;
-    const generic = code < 0 || code >= RESOURCE_COLORS.length;
-    const accent = generic ? '#3d5163' : `#${RESOURCE_COLORS[code].toString(16).padStart(6, '0')}`;
-
-    // High-contrast dark outer medallion rim + vibrant resource/slate ring + ivory face.
-    ctx.beginPath();
-    ctx.arc(c, c, 122, 0, Math.PI * 2);
-    ctx.fillStyle = '#182028';
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(c, c, 111, 0, Math.PI * 2);
-    ctx.fillStyle = accent;
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(c, c, 92, 0, Math.PI * 2);
-    ctx.fillStyle = '#fbf4e2';
-    ctx.fill();
-    ctx.lineWidth = 3.5;
-    ctx.strokeStyle = '#182028';
-    ctx.stroke();
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#182028';
-    ctx.font = '900 70px system-ui, -apple-system, sans-serif';
-    ctx.fillText(generic ? '3:1' : '2:1', c, 86);
-
-    if (generic) {
-      // Golden `?` coin motif for 3:1 generic harbors.
-      ctx.beginPath();
-      ctx.arc(c, 166, 33, 0, Math.PI * 2);
-      ctx.fillStyle = '#f2b938';
-      ctx.fill();
-      ctx.lineWidth = 5;
-      ctx.strokeStyle = '#7a4f08';
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(c, 166, 25, 0, Math.PI * 2);
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = 'rgba(255, 248, 220, 0.8)';
-      ctx.stroke();
-
-      ctx.fillStyle = '#3a2200';
-      ctx.font = '900 44px system-ui, -apple-system, sans-serif';
-      ctx.fillText('?', c, 168);
-    } else {
-      // Vibrant resource-colored pill with high-contrast label (`砖`/`木`/`羊`/`麦`/`矿`).
-      roundedPill(ctx, c - 78, 130, 156, 66, 33);
-      ctx.fillStyle = accent;
-      ctx.fill();
-      ctx.lineWidth = 5;
-      ctx.strokeStyle = '#182028';
-      ctx.stroke();
-
-      const darkInk = code === 2 || code === 3;
-      ctx.fillStyle = darkInk ? '#182028' : '#fffdf8';
-      ctx.font = '900 46px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
-      ctx.fillText(RESOURCE_LABELS[code], c, 164);
-    }
-  }, 256);
-}
-
-function fishingTexture(n: number) {
-  return canvasTexture((ctx, size) => {
-    const c = size / 2;
-    const red = n === 6 || n === 8;
-    const rimAccent = red ? '#e0483e' : '#35cfe0';
-    const ink = red ? '#c92a2a' : '#152938';
-
-    // Crisp pill badge with dark outer silhouette, turquoise/crimson accent rim, and ivory face.
-    roundedPill(ctx, 12, 46, size - 24, 164, 82);
-    ctx.fillStyle = '#13222e';
-    ctx.fill();
-
-    roundedPill(ctx, 21, 55, size - 42, 146, 73);
-    ctx.fillStyle = rimAccent;
-    ctx.fill();
-
-    roundedPill(ctx, 31, 65, size - 62, 126, 63);
-    ctx.fillStyle = '#fbf6e8';
-    ctx.fill();
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = '#13222e';
-    ctx.stroke();
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = ink;
-    ctx.font = `900 ${red ? 62 : 58}px system-ui, -apple-system, "Segoe UI Emoji", "Apple Color Emoji", sans-serif`;
-    ctx.fillText(`🐟 ${n}`, c, 118);
-
-    const pips = PIPS[n] ?? 0;
-    ctx.fillStyle = ink;
-    for (let i = 0; i < pips; i++) {
-      ctx.beginPath();
-      ctx.arc(c + (i - (pips - 1) / 2) * 14, 166, 4.8, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }, 256);
-}
-
-/** High-DPI 2:1 pill badge texture (`512×256`) for Explorers mission sites. */
-function missionBadgeTexture(
-  label: string,
-  opts: { silhouette: string; rimStart: string; rimEnd: string; face: string; innerStroke: string; ink: string },
-) {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
-
-  roundedPill(ctx, 14, 52, 484, 152, 76);
-  ctx.fillStyle = opts.silhouette;
-  ctx.fill();
-
-  roundedPill(ctx, 24, 62, 464, 132, 66);
-  const grad = ctx.createLinearGradient(24, 62, 488, 194);
-  grad.addColorStop(0, opts.rimStart);
-  grad.addColorStop(1, opts.rimEnd);
-  ctx.fillStyle = grad;
-  ctx.fill();
-
-  roundedPill(ctx, 35, 73, 442, 110, 55);
-  ctx.fillStyle = opts.face;
-  ctx.fill();
-  ctx.lineWidth = 3.5;
-  ctx.strokeStyle = opts.innerStroke;
-  ctx.stroke();
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = opts.ink;
-  ctx.font = '900 54px system-ui, -apple-system, "Segoe UI Emoji", "Apple Color Emoji", "PingFang SC", "Microsoft YaHei", sans-serif';
-  ctx.fillText(label, 256, 130, 412);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-/** One placed piece; `born` drives the drop-in animation. */
-interface Piece {
-  x: number;
-  z: number;
-  angle: number;
-  owner: number;
-  born: number;
 }
 
 export class BoardRenderer {
