@@ -69,6 +69,17 @@ async function main() {
   }
   w.scenes = scenes.map(([n]) => n);
   w.draw = (i: number) => scenes[i][1]();
+  // WebGPU: draw the same moment again once the pipelines are ready; the picture is taken from outside.
+  w.drawSettled = async (i: number) => {
+    scenes[i][1]();
+    for (let k = 0; k < 2; k++) {
+      await new Promise((ok) => setTimeout(ok, 2500));
+      r.requestRender();
+      shot(0);
+    }
+    await new Promise((ok) => setTimeout(ok, 1500));
+    return r.drawCalls;
+  };
   w.backend = r.backend;
 }
 main().catch((e) => w.failures.push(String(e?.stack ?? e)));

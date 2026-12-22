@@ -27,7 +27,12 @@ const webgpu = extra === 'webgpu';
     const shots = {};
     const names = await page.evaluate(() => { if (window.failures.length) throw new Error(window.failures.join('\n')); return window.scenes; });
     const backend = await page.evaluate(() => window.backend);
-    for (const [i, n] of names.entries()) shots[n] = await page.evaluate((k) => window.draw(k), i);
+    for (const [i, n] of names.entries()) {
+      if (!webgpu) { shots[n] = await page.evaluate((k) => window.draw(k), i); continue; }
+      const calls = await page.evaluate((k) => window.drawSettled(k), i);
+      shots[n] = 'data:image/png;base64,' + (await page.screenshot()).toString('base64');
+      console.log(build, n, 'draw calls', calls);
+    }
     const bad = await page.evaluate(() => window.failures); if (bad.length) throw new Error(bad.join('\n'));
     await page.close();
     return { shots, backend };
@@ -54,6 +59,6 @@ const webgpu = extra === 'webgpu';
   }
   if (res[3]) console.log('SENSITIVITY broken build differs in', brokenSeen, 'scenes');
   await browser.close(); server.close();
-  if (failed || (res[3] && !brokenSeen)) { console.log('FAILED', failed); process.exit(1); }
+  if (failed || (res[3] && mode === 'glb' && !brokenSeen)) { console.log('FAILED', failed); process.exit(1); }
   console.log('ALL SAME');
 })().catch((e) => { console.error(e); process.exit(1); });

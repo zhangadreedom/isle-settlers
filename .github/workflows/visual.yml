@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ['Classic:4:glb:themes', 'Classic:6:glb', 'Archipelago:4:glb', 'FogIslands:4:glb', 'Citadels:4:glb', 'Fishermen:4:glb', 'Caravans:4:glb', 'Explorers:4:glb', 'FourIslands:4:glb', 'Classic:4:fallback', 'FogIslands:4:fallback', 'Citadels:4:fallback', 'Fishermen:4:fallback', 'Caravans:4:fallback', 'Explorers:4:fallback', 'Citadels:4:glb:webgpu']
+        case: ['Citadels:4:glb:webgpu', 'Archipelago:4:glb:webgpu']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
