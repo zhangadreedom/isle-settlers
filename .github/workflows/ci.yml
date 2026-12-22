@@ -114,23 +114,29 @@ jobs:
       matrix:
         include:
           - name: full game
+            id: classic
             script: play-through.cjs
             serve: preview
           - name: full game, archipelago
+            id: archipelago
             script: play-through.cjs
             serve: preview
             scenario: archipelago
           - name: full game, fog islands
+            id: fog
             script: play-through.cjs
             serve: preview
             scenario: fog
           - name: scenarios
+            id: scenarios
             script: scenarios.cjs
             serve: preview
           - name: online
+            id: online
             script: online.cjs
             serve: isle-server
           - name: embedded build
+            id: embed
             script: embed.cjs
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
@@ -178,13 +184,15 @@ jobs:
       - name: Run web/e2e/${{ matrix.script }}
         env:
           E2E_SCENARIO: ${{ matrix.scenario }}
+          # Runners have no GPU: draw the board only for screenshots.
+          E2E_SOFTWARE_GL: '1'
         run: node web/e2e/${{ matrix.script }}
 
       - name: Upload screenshots and server log
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: e2e-failure-${{ strategy.job-index }}
+          name: e2e-screenshots-${{ matrix.id }}
           path: |
             web/e2e/out
             serve.log
