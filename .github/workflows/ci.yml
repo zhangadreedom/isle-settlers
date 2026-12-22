@@ -157,8 +157,27 @@ jobs:
       - name: Install JS dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Cache Chromium and a Chinese font
+        id: browser
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.local/share/fonts
+          key: ${{ runner.os }}-playwright-1.63.0-wqy-zenhei
+
+      # The runner image already has every library Chromium needs. `--with-deps`
+      # would only add fonts, and the Ubuntu mirror can take minutes to send them.
       - name: Install Chromium for Playwright
-        run: pnpm --filter @isle/web exec playwright install --with-deps --only-shell chromium
+        run: pnpm --filter @isle/web exec playwright install --only-shell chromium
+
+      - name: Install a Chinese font for the screenshots
+        if: steps.browser.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
+          mkdir -p ~/.local/share/fonts
+          cp /usr/share/fonts/truetype/wqy/wqy-zenhei.ttc ~/.local/share/fonts/
 
       - name: Download builds
         uses: actions/download-artifact@v4
