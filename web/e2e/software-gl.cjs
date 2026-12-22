@@ -9,33 +9,38 @@ const ON = process.env.E2E_SOFTWARE_GL === '1';
 async function prepare(target) {
   if (!ON) return;
   await target.addInitScript(() => {
-    window.__e2eDraw = false;
+    // 'skip': no draw calls. 'draw': real frames. 'hold': leave the canvas alone,
+    // so it keeps showing the last real frame.
+    window.__e2eGl = 'skip';
     const proto = WebGL2RenderingContext.prototype;
-    for (const name of ['drawArrays', 'drawElements', 'drawRangeElements', 'drawArraysInstanced', 'drawElementsInstanced']) {
-      const draw = proto[name];
+    const wrap = (name, modes) => {
+      const call = proto[name];
       proto[name] = function (...args) {
-        if (window.__e2eDraw) draw.apply(this, args);
+        if (modes.includes(window.__e2eGl)) call.apply(this, args);
       };
-    }
+    };
+    for (const name of ['drawArrays', 'drawElements', 'drawRangeElements', 'drawArraysInstanced', 'drawElementsInstanced']) wrap(name, ['draw']);
+    for (const name of ['clear', 'clearBufferfv', 'clearBufferiv', 'clearBufferuiv', 'clearBufferfi', 'blitFramebuffer']) wrap(name, ['draw', 'skip']);
   });
 }
 
-/** `page.screenshot(options)` with the 3D board drawn. */
+/** `page.screenshot(options)` with one real frame of the 3D board. */
 async function screenshot(page, options) {
   if (!ON) return page.screenshot(options);
   await page.evaluate(async () => {
-    window.__e2eDraw = true;
     const renderer = window.__isle?.renderer();
     if (!renderer) return;
+    window.__e2eGl = 'draw';
     renderer.requestRender();
-    // The first callback may run before the queued frame, the second runs after it.
-    for (let i = 0; i < 2; i++) await new Promise((done) => requestAnimationFrame(done));
+    // Runs right after the renderer's own callback, in the same frame.
+    await new Promise((done) => requestAnimationFrame(done));
+    window.__e2eGl = 'hold';
   });
   try {
     return await page.screenshot(options);
   } finally {
     await page.evaluate(() => {
-      window.__e2eDraw = false;
+      window.__e2eGl = 'skip';
     });
   }
 }

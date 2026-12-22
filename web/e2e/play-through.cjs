@@ -88,14 +88,14 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     throw new Error(`no visible ${kind} among ${ids.length}`);
   }
 
-  const stats = { settlements: 0, roads: 0, cities: 0, bankTrades: 0, offers: 0, deals: 0, discards: 0, robbers: 0, dev: 0, turns: 0, specialBuilds: 0, specialPasses: 0, ships: 0, moves: 0, gold: 0, pirates: 0, routeChoices: 0 };
+  const stats = { settlements: 0, roads: 0, cities: 0, bankTrades: 0, offers: 0, deals: 0, answers: 0, discards: 0, robbers: 0, dev: 0, turns: 0, specialBuilds: 0, specialPasses: 0, ships: 0, moves: 0, gold: 0, pirates: 0, routeChoices: 0 };
   let movedTurn = -1;
   const shots = { setup: false, offer: false, robber: false, mid: false, special: false };
   let triedOfferTurn = -1;
   // Actions are confirmed asynchronously (the match runs in a worker): after
   // acting at a version, wait for the next version before deciding again.
   let actedAt = -1;
-  const deadline = Date.now() + 100_000;
+  const deadline = Date.now() + (PLAYERS > 4 ? 900_000 : 420_000);
 
   // On failure, keep a screenshot and the state for debugging.
   const fail = async (e) => {
@@ -114,7 +114,6 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
       continue;
     }
     const v = s.view;
-    console.log(new Date().toISOString().slice(14,23), 'v'+s.legal.version, 't'+v.turn, 'cur'+v.current, v.phase.type, 'acts', [...new Set(s.legal.actions.map((a)=>a.type))].join(','), 'trade', v.trade ? v.trade.responses.slice(0,4).join('/') : '-', 'actedAt', actedAt, 'modal', await page.$eval('.modal h2', (h) => h.textContent).catch(() => 'none'));
     if (v.winner !== null) break;
     if (s.legal.version === actedAt) {
       await page
@@ -195,6 +194,17 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
       }
       await page.click('text=确认弃牌');
       stats.discards++;
+    } else if (types.has('RespondTrade')) {
+      // An AI offers a trade on its turn and waits for every answer.
+      if (v.trade.responses[v.me.seat] !== 'Pending') {
+        await page.waitForTimeout(120);
+        continue;
+      }
+      await page.waitForSelector('.incoming button');
+      const accept = BUILD_ONLY ? null : await page.$('.incoming button.primary:not([disabled])');
+      if (accept) await accept.click();
+      else await page.click('.incoming button:has-text("拒绝")');
+      stats.answers++;
     } else if (v.phase.type === 'MoveRobber') {
       let tiles = [...new Set(acts.map((a) => a.value.tile))];
       // On the archipelago, send the pirate out now and then.
