@@ -23,7 +23,7 @@ const webgpu = extra === 'webgpu';
     page.on('console', (m) => ['error', 'warning'].includes(m.type()) && !/toNonIndexed|404/.test(m.text()) && console.log(build, m.text().slice(0, 200)));
     const u = `http://127.0.0.1:${server.address().port}/${build}/?scenario=${scenario}&players=${players}${webgpu ? '&webgpu' : ''}${extra === 'themes' ? '&themes' : ''}`;
     await page.goto(u);
-    await page.waitForFunction(() => window.draw || window.failures.length, null, { timeout: 120000 });
+    await page.waitForFunction(() => window.draw || window.failures.length, null, { timeout: 120000, polling: 200 });
     const shots = {};
     const names = await page.evaluate(() => { if (window.failures.length) throw new Error(window.failures.join('\n')); return window.scenes; });
     const backend = await page.evaluate(() => window.backend);
