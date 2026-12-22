@@ -9,18 +9,22 @@ const ON = process.env.E2E_SOFTWARE_GL === '1';
 async function prepare(target) {
   if (!ON) return;
   await target.addInitScript(() => {
-    // 'skip': no draw calls. 'draw': real frames. 'hold': leave the canvas alone,
-    // so it keeps showing the last real frame.
+    // 'skip': no draw calls. 'draw': real frames. 'hold': no frames at all, so
+    // the canvas keeps showing the last real one while the picture is taken.
     window.__e2eGl = 'skip';
     const proto = WebGL2RenderingContext.prototype;
-    const wrap = (name, modes) => {
-      const call = proto[name];
+    for (const name of ['drawArrays', 'drawElements', 'drawRangeElements', 'drawArraysInstanced', 'drawElementsInstanced']) {
+      const draw = proto[name];
       proto[name] = function (...args) {
-        if (modes.includes(window.__e2eGl)) call.apply(this, args);
+        if (window.__e2eGl === 'draw') draw.apply(this, args);
       };
-    };
-    for (const name of ['drawArrays', 'drawElements', 'drawRangeElements', 'drawArraysInstanced', 'drawElementsInstanced']) wrap(name, ['draw']);
-    for (const name of ['clear', 'clearBufferfv', 'clearBufferiv', 'clearBufferuiv', 'clearBufferfi', 'blitFramebuffer']) wrap(name, ['draw', 'skip']);
+    }
+    const raf = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (callback) =>
+      raf(function run(time) {
+        if (window.__e2eGl === 'hold') raf(run);
+        else callback(time);
+      });
   });
 }
 
@@ -33,8 +37,12 @@ async function screenshot(page, options) {
     window.__e2eGl = 'draw';
     renderer.requestRender();
     // Runs right after the renderer's own callback, in the same frame.
-    await new Promise((done) => requestAnimationFrame(done));
-    window.__e2eGl = 'hold';
+    await new Promise((done) =>
+      requestAnimationFrame(() => {
+        window.__e2eGl = 'hold';
+        done();
+      }),
+    );
   });
   try {
     return await page.screenshot(options);

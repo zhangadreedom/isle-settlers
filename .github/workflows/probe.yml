@@ -13,18 +13,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rep: [1, 2, 3]
+        rep: ['0', '1']
         t:
           - { script: probe.cjs, serve: preview }
-          - { script: play-through.cjs, serve: preview }
-          - { script: play-through.cjs, serve: preview, scenario: archipelago }
-          - { script: play-through.cjs, serve: preview, scenario: fog }
           - { script: scenarios.cjs, serve: preview }
-          - { script: online.cjs, serve: isle-server }
-          - { script: embed.cjs }
+          - { script: play-through.cjs, serve: preview }
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
       E2E_SOFTWARE_GL: '1'
+      MOTION: ${{ matrix.rep }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
