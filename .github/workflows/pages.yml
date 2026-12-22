@@ -2,10 +2,10 @@ name: Deploy GitHub Pages
 
 on:
   push:
+    # Only the default branch: the github-pages environment rejects deploys from
+    # any other branch. Update this name if the default branch is ever renamed.
     branches:
-      - main
-      - master
-      - 'claude/**'
+      - claude/tender-pasteur-vxj0xr
   workflow_dispatch:
 
 permissions:
