@@ -3,7 +3,7 @@
 // with the board plane and snaps to the nearest spot; no mesh raycasting.
 
 import * as THREE from 'three/webgpu';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import type { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { BoardLayout } from './board-layout';
 import { ACCENT, FOG_TERRAIN, MAX_SPOTS, SEA_TERRAIN, TOP, WATER } from './constants';
 import { commit, instanced, type Disposable } from './instancing';

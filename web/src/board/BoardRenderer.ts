@@ -1,13 +1,32 @@
-// Three.js board renderer.
+// Three.js board renderer: the public face of the 3D board. It owns the camera, the render
+// loop and the WebGPU/WebGL2 backends, and hands everything else to the modules next to it:
+//
+//   types.ts            data the UI passes in
+//   constants.ts        dimensions, terrain codes, timings, easing
+//   board-layout.ts     where every tile, corner, edge and harbor is
+//   coastline.ts        outlines of the beaches and the moat frame
+//   instancing.ts       instanced meshes and the materials of the sculpted models
+//   piece-geometry.ts   built-in shapes, before (or without) the sculpted models
+//   board-textures.ts   number tokens, badges and emblems drawn on canvases
+//   environment.ts      lights, sky, table or sea, lagoon, beaches
+//   tiles.ts            land, sea and fog tiles; calls the builders below
+//   board-build.ts      what those builders share
+//   board-fixtures.ts   frame, number tokens, harbors
+//   mission-sites.ts    scenery of the scenarios
+//   tile-motion.ts      windmills, flags, sheep, buoys, fish
+//   pieces.ts           roads, ships, buildings, knights
+//   smoke.ts            chimney smoke
+//   raiders.ts          robber, pirate, barbarians
+//   dice.ts             3D dice and their tray
+//   resource-bursts.ts  resources flying to their owners
+//   pointer-input.ts    picking, hovering, map workshop painting
 //
 // * WebGPURenderer, falling back to WebGL2 automatically (and rebuilding on
 //   WebGL2 if a WebGPU device is lost).
 // * Render on demand: frames are drawn only while the camera moves, an
 //   animation runs or the state changes; an idle board costs no GPU time.
-// * Repeated objects (tiles, decorations, pieces, markers) are
-//   InstancedMeshes, keeping the scene to a few dozen draw calls.
-// * Picking intersects the pointer ray with the board plane and snaps to the
-//   nearest highlighted spot; no mesh raycasting.
+// * Objects are created in a fixed order: three.js breaks depth ties by creation
+//   order, so reordering the modules in the constructor can change the picture.
 
 import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
@@ -126,23 +145,21 @@ export class BoardRenderer {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(38, 1, 0.06, 190);
   private readonly controls: OrbitControls;
-  private readonly glbPiecesGroup = new THREE.Group();
-  private readonly smoke: Smoke;
-  private readonly pieces: BoardPieces;
-  private readonly dice: DiceRig;
-  private readonly raiders: Raiders;
-  private readonly pointer: PointerInput;
-  private readonly bursts: ResourceBursts;
-  private ecoWakeUntil = 0;
-  private readonly resizeObserver: ResizeObserver;
   private readonly layout = new BoardLayout();
   private readonly materials = new BoardMaterials();
   private readonly environment: Environment;
   private readonly tiles = new BoardTiles(this.layout, this.materials);
+  /** Holds the sculpted pieces, the smoke and the dice. */
+  private readonly piecesGroup = new THREE.Group();
+  private readonly smoke: Smoke;
+  private readonly dice: DiceRig;
+  private readonly bursts: ResourceBursts;
+  private readonly pieces: BoardPieces;
+  private readonly pointer: PointerInput;
+  private readonly raiders: Raiders;
+  private readonly resizeObserver: ResizeObserver;
   private renderQueued = false;
-
-  // Pieces keyed by spot so new ones can be animated.
-
+  private ecoWakeUntil = 0;
   private insets: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
   /** Camera distance that frames the island; user zoom is kept relative to it. */
   private fitDistance = 0;
@@ -176,16 +193,16 @@ export class BoardRenderer {
     });
 
     this.environment = new Environment(this.scene, this.layout);
-    this.scene.add(this.tiles.group, this.glbPiecesGroup);
+    this.scene.add(this.tiles.group, this.piecesGroup);
 
     this.smoke = new Smoke(this.materials);
     this.dice = new DiceRig(this.layout, this.materials);
-    this.bursts = new ResourceBursts(this.glbPiecesGroup, this.layout, this.materials);
-    this.glbPiecesGroup.add(this.smoke.mesh, this.dice.root);
+    this.bursts = new ResourceBursts(this.piecesGroup, this.layout, this.materials);
+    this.piecesGroup.add(this.smoke.mesh, this.dice.root);
 
     this.applyTheme(readSavedTheme());
 
-    this.pieces = new BoardPieces(this.scene, this.glbPiecesGroup, this.layout, this.materials, this.smoke, this._colorblind);
+    this.pieces = new BoardPieces(this.scene, this.piecesGroup, this.layout, this.materials, this.smoke, this._colorblind);
     this.unsubColorblind = onColorblindChange((on) => this.applyColorblind(on));
 
     this.pointer = new PointerInput(
@@ -199,7 +216,7 @@ export class BoardRenderer {
       () => this.requestRender(),
       (ms) => this.wakeEco(ms),
     );
-    this.raiders = new Raiders(this.scene, this.glbPiecesGroup, this.layout, this.materials);
+    this.raiders = new Raiders(this.scene, this.piecesGroup, this.layout, this.materials);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(container);
@@ -367,7 +384,7 @@ export class BoardRenderer {
     this.environment.applyTheme(theme);
     this.materials.applyTheme(theme);
     this.dice.park(this.environment.isTabletop);
-    this.environment.updateFog(this.fitDistance || 14);
+    this.environment.updateFog(this.fitDistance);
   }
 
   private applyPieceModels(models: PieceModelSet): void {
@@ -538,7 +555,7 @@ export class BoardRenderer {
     this.resize();
   }
 
-  /** Writes piece matrices for time `now`; returns true while animating. */
+  /** Poses everything for time `now`; returns true while animating. */
   private updatePieces(now: number): boolean {
     const docVisible = typeof document === 'undefined' || !document.hidden;
     const ecoActive = this._ecoMotion && docVisible && now < this.ecoWakeUntil;
@@ -558,13 +575,9 @@ export class BoardRenderer {
     this.smoke.end();
     animating = this.raiders.update(now, ecoActive, this.environment.theme) || animating;
 
-    if (ecoActive) {
-      this.environment.updateEco(now);
-    }
-
+    if (ecoActive) this.environment.updateEco(now);
     animating = this.dice.update(now, ecoActive, this.environment.isTabletop) || animating;
     animating = this.bursts.update(now) || animating;
-
     return animating;
   }
 
@@ -595,7 +608,7 @@ export class BoardRenderer {
     this.controls.maxDistance = Math.max(distance * 1.65, 18);
     const nextDist = THREE.MathUtils.clamp(distance * zoom, this.controls.minDistance, this.controls.maxDistance);
     this.camera.position.copy(this.controls.target).addScaledVector(dir, nextDist);
-    this.environment.updateFog(this.fitDistance || 14);
+    this.environment.updateFog(this.fitDistance);
     this.camera.updateProjectionMatrix();
     this.controls.update();
     this.requestRender();

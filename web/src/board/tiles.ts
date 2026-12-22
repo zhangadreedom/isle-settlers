@@ -29,7 +29,7 @@ import { DECORATIONS, fogPadGeometry, hexGeometry, seaRingGeometry, std } from '
 import { TileMotion, type MountainCartSpot, type RotorSpot } from './tile-motion';
 import type { BoardData } from './types';
 
-/** Quarter turns that leave low ground free for the spice village, per terrain code. */
+/** 60° turns that leave low ground free for the spice village, per terrain code. */
 const SPICE_CLEAR_STEP: Record<number, number> = { 0: -1, 1: -1, 2: -1, 3: 0, 4: -2, 5: 2, 7: -1 };
 
 export class BoardTiles {

@@ -52,7 +52,7 @@ export class Environment {
   private readonly raidChannelHolder = new THREE.Group();
   private readonly raidRimBrassMat: THREE.MeshStandardMaterial;
   private readonly raidRimSlateMat: THREE.MeshStandardMaterial;
-  private raidChannelDisposables: { dispose(): void }[] = [];
+  private raidChannelDisposables: Disposable[] = [];
   private raidChannelKey = '';
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly sun: THREE.DirectionalLight;
@@ -275,6 +275,7 @@ export class Environment {
     this.rebuildInnerLagoon();
   }
 
+  /** Moves the fog with the camera distance that frames the island. */
   updateFog(fitDistance: number): void {
     const cfg = THEME_CONFIGS[this.theme];
     const dist = fitDistance || 14;
@@ -329,15 +330,14 @@ export class Environment {
     const showChannel = raidSteps !== null && this.isTabletop && Boolean(this.layout.topology);
     this.raidChannelHolder.visible = showChannel;
     this.tabletopProps.layoutAroundBoard(this.layout.moatMaxX, this.layout.moatMaxZ, showChannel);
-    if (!showChannel || raidSteps === null) return;
-    const steps = raidSteps;
-    const key = `${this.layout.tileXZ.length}:${steps}`;
+    if (!showChannel) return;
+    const key = `${this.layout.tileXZ.length}:${raidSteps}`;
     if (this.raidChannelKey === key) return;
     this.raidChannelKey = key;
     this.raidChannelHolder.clear();
     for (const d of this.raidChannelDisposables) d.dispose();
     this.raidChannelDisposables = [];
-    const waypoints = Array.from({ length: steps }, (_, i) => this.layout.barbarianWaypoint(i, steps));
+    const waypoints = Array.from({ length: raidSteps }, (_, i) => this.layout.barbarianWaypoint(i, raidSteps));
     const built = buildBarbarianRaidChannel(
       waypoints,
       this.innerLagoonMat,
