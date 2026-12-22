@@ -48,11 +48,11 @@ import {
   PRODUCTION_BOOST_MS,
   ROBBER_MS,
   SEA_TERRAIN,
-  smooth01,
   TILE_HEIGHT,
   TOP,
   WATER,
 } from './constants';
+import { DiceRig } from './dice';
 import {
   BoardMaterials,
   commit,
@@ -117,8 +117,9 @@ import {
   vertexPlinthFillGeometry,
   vertexPlinthRimGeometry,
 } from './piece-geometry';
+import { ResourceBursts } from './resource-bursts';
 import { evalSheepSpotState } from './sheepMaterial';
-import { buildFallbackDiceTray, TabletopPropsRig, type TabletopState } from './tabletop-props';
+import { TabletopPropsRig, type TabletopState } from './tabletop-props';
 import type {
   BoardData,
   BoardTheme,
@@ -200,65 +201,6 @@ interface ShoalFishSpot {
   zApex: number;
   restS: number;
   isGold: boolean;
-}
-
-interface DiceAnimSpec {
-  mesh: THREE.Mesh;
-  fromX: number;
-  fromZ: number;
-  toX: number;
-  toZ: number;
-  qRest: THREE.Quaternion;
-  spinAxis1: THREE.Vector3;
-  spinAxis2: THREE.Vector3;
-  tiltAxis: THREE.Vector3;
-  delayMs: number;
-}
-
-interface ResourceBurstInstance {
-  resource: number;
-  fromX: number;
-  fromZ: number;
-  toX: number;
-  toZ: number;
-  startMs: number;
-  spinSpeed: number;
-  yaw0: number;
-  arcHeight: number;
-}
-
-const DICE_ROLL_MS = 850;
-const DICE_HOLD_MS = 1150;
-const DICE_FADE_MS = 280;
-const RESOURCE_BURST_MS = 1060;
-const RESOURCE_BURST_CAP = 48;
-
-/** Exact Three.js Y-up quaternion bringing canonical `Prop_DiceSet` face `1..6` straight to `+Y`. */
-function dieFaceUpQuat(face: number, yawRad: number): THREE.Quaternion {
-  const qFace = new THREE.Quaternion();
-  const halfPi = Math.PI / 2;
-  switch (face) {
-    case 1:
-      qFace.setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
-      break;
-    case 2:
-      qFace.setFromAxisAngle(new THREE.Vector3(1, 0, 0), halfPi);
-      break;
-    case 3:
-      qFace.setFromAxisAngle(new THREE.Vector3(0, 0, 1), halfPi);
-      break;
-    case 4:
-      qFace.setFromAxisAngle(new THREE.Vector3(0, 0, 1), -halfPi);
-      break;
-    case 5:
-      qFace.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -halfPi);
-      break;
-    default:
-      qFace.identity();
-      break;
-  }
-  const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yawRad);
-  return qYaw.multiply(qFace);
 }
 
 interface HarborBannerSpot {
@@ -407,20 +349,10 @@ export class BoardRenderer {
   private glbKnightBannerFlags: LayeredBatch | null = null;
   private glbKnightCrowns: LayeredBatch | null = null;
   private glbShips: LayeredBatch | null = null;
-  private glbResourceBundles: (LayeredBatch | null)[] = [null, null, null, null, null];
-  private activeResourceBursts: ResourceBurstInstance[] = [];
-  private readonly diceGroup = new THREE.Group();
-  private readonly diceMaterial: THREE.MeshStandardMaterial;
+  private readonly dice: DiceRig;
+  private readonly bursts: ResourceBursts;
   private readonly tabletopProps = new TabletopPropsRig();
   private readonly archipelagoScene = new ArchipelagoSceneRig();
-  private lastDiceFaces: [number, number] = [6, 2];
-  private diceTrayGroup: THREE.Group | null = null;
-  private diceAnchor: [number, number] = [4.5, 2.9];
-  private dieIvoryMesh: THREE.Mesh | null = null;
-  private dieCrimsonMesh: THREE.Mesh | null = null;
-  private dieEventMesh: THREE.Mesh | null = null;
-  private activeDiceSpecs: DiceAnimSpec[] = [];
-  private diceAnimStart = -1e9;
   private glbRaidBuoysStatic: THREE.InstancedMesh | null = null;
   private glbRaidBuoysGlow: THREE.InstancedMesh | null = null;
   private raidBuoyFireMat: THREE.MeshBasicMaterial | null = null;
@@ -733,25 +665,9 @@ export class BoardRenderer {
 
     this.smokePuffs = instanced(smokePuffGeometry, this.materials.smoke, (MAX_SPOTS + 48) * SMOKE_PUFFS_PER_CHIMNEY);
     this.smokePuffs.castShadow = this.smokePuffs.receiveShadow = false;
-    this.diceMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.28,
-      metalness: 0.16,
-    });
-    const fbTray = buildFallbackDiceTray();
-    this.diceTrayGroup = fbTray.group;
-    const fbDieGeo = new THREE.BoxGeometry(0.21, 0.21, 0.21);
-    const fbIvoryMat = new THREE.MeshStandardMaterial({ color: 0xf7f0df, roughness: 0.32, metalness: 0.08 });
-    const fbCrimsonMat = new THREE.MeshStandardMaterial({ color: 0xb52b31, roughness: 0.34, metalness: 0.1 });
-    this.dieIvoryMesh = new THREE.Mesh(fbDieGeo, fbIvoryMat);
-    this.dieCrimsonMesh = new THREE.Mesh(fbDieGeo, fbCrimsonMat);
-    this.dieIvoryMesh.castShadow = this.dieIvoryMesh.receiveShadow = true;
-    this.dieCrimsonMesh.castShadow = this.dieCrimsonMesh.receiveShadow = true;
-    this.diceGroup.add(fbTray.group, this.dieIvoryMesh, this.dieCrimsonMesh);
-    this.diceGroup.visible = false;
-    this.sceneDisposables.push(...fbTray.disposables, fbDieGeo, fbIvoryMat, fbCrimsonMat);
-    this.glbPiecesGroup.add(this.smokePuffs, this.diceGroup);
+    this.dice = new DiceRig(this.layout, this.materials);
+    this.bursts = new ResourceBursts(this.glbPiecesGroup, this.layout, this.materials);
+    this.glbPiecesGroup.add(this.smokePuffs, this.dice.root);
 
     this.applyTheme(readSavedTheme());
 
@@ -879,7 +795,6 @@ export class BoardRenderer {
       shallowsMaterial,
       workshopOverlayMaterial,
       this.workshopOverlays,
-      this.diceMaterial,
       this.smokePuffs,
       pieceMaterial,
       plinthRimMaterial,
@@ -1003,63 +918,10 @@ export class BoardRenderer {
 
   /** Launches sculpted 3D miniature resource bundles (`Res_Brick..Res_Ore`) arcing from producing hexes toward the winning player's settlements. */
   spawnResourceBursts(items: readonly { tile: number; seat: number; resource: number }[]): void {
-    if (!items.length || !this._ecoMotion || !this.pieceModels) return;
-    const now = performance.now();
-    const perTileCount = new Map<number, number>();
-    const topo = this.layout.topology;
-
-    for (const item of items) {
-      const { tile, seat, resource } = item;
-      if (resource < 0 || resource >= 5 || tile < 0 || tile >= this.layout.tileXZ.length) continue;
-      if (!this.glbResourceBundles[resource]?.static) continue;
-
-      const idxOnTile = perTileCount.get(tile) ?? 0;
-      perTileCount.set(tile, idxOnTile + 1);
-
-      const [tx, tz] = this.layout.tileXZ[tile];
-      const spreadAng = idxOnTile * 2.15 + resource * 1.1;
-      const fromX = tx + Math.cos(spreadAng) * 0.24;
-      const fromZ = tz + Math.sin(spreadAng) * 0.24;
-
-      let toX = tx + 1.05;
-      let toZ = tz - 0.55;
-      if (topo) {
-        const corners = topo.tileVertices.subarray(tile * 6, tile * 6 + 6);
-        let bestV = -1;
-        for (let k = 0; k < corners.length; k++) {
-          const b = this.buildingPieces.get(corners[(k + idxOnTile) % corners.length]);
-          if (b && b.owner === seat) {
-            bestV = corners[(k + idxOnTile) % corners.length];
-            break;
-          }
-        }
-        if (bestV >= 0 && this.layout.vertexXZ[bestV]) {
-          const [vx, vz] = this.layout.vertexXZ[bestV];
-          toX = vx + 0.26;
-          toZ = vz - 0.18;
-        }
-      }
-
-      if (this.activeResourceBursts.length >= RESOURCE_BURST_CAP * 5) {
-        this.activeResourceBursts.shift();
-      }
-      this.activeResourceBursts.push({
-        resource,
-        fromX,
-        fromZ,
-        toX,
-        toZ,
-        startMs: now + Math.min(260, idxOnTile * 55),
-        spinSpeed: 5.2 + (idxOnTile % 3) * 0.85,
-        yaw0: spreadAng,
-        arcHeight: 0.72 + (idxOnTile % 3) * 0.1,
-      });
-    }
-
-    if (this.activeResourceBursts.length) {
-      this.wakeEco();
-      this.requestRender();
-    }
+    if (!items.length || !this._ecoMotion) return;
+    if (!this.bursts.launch(items, (v) => this.buildingPieces.get(v)?.owner)) return;
+    this.wakeEco();
+    this.requestRender();
   }
 
   /** Resets OrbitControls target & camera back to the canonical framing angle. */
@@ -1099,74 +961,8 @@ export class BoardRenderer {
     this.requestRender();
   }
 
-  /** Places the 3D dice tray in the wide-open foreground SE (or SW) ocean outside both the sand beach, harbors, and moat frame. */
-  private findClearDiceSeaSpot(): [number, number] {
-    const dirs = [
-      [0.82, 0.5724],
-      [-0.82, 0.5724],
-    ] as const;
-    const terrain = this.layout.data?.terrain;
-    const blockedSet = new Set([
-      ...(this.layout.data?.pirateLairs ?? []),
-      ...(this.layout.data?.deepShoals ?? []),
-    ]);
-
-    let chosen: [number, number] = [5.1, 3.45];
-    let bestScore = Infinity;
-    for (const [dx, dz] of dirs) {
-      let coastProj = 2.6;
-      for (let t = 0; t < this.layout.tileXZ.length; t++) {
-        if (terrain && terrain[t] === SEA_TERRAIN && !blockedSet.has(t)) continue;
-        const [tx, tz] = this.layout.tileXZ[t];
-        const proj = tx * dx + tz * dz;
-        if (proj > coastProj) coastProj = proj;
-      }
-      const frameProj = this.layout.frameOuterProjection(dx, dz);
-      const dist = Math.max(coastProj + 2.08, frameProj > 0 ? frameProj + 1.02 : 0);
-      if (dist < bestScore) {
-        bestScore = dist;
-        chosen = [dx * dist, dz * dist];
-      }
-    }
-    return chosen;
-  }
-
   private isTabletopBackdrop(): boolean {
     return this._backdrop === 'walnut' || this._backdrop === 'chart';
-  }
-
-  /** Stations the octagonal dice tray & resting 3D dice permanently on the SE tabletop (`walnut` / `chart`). */
-  private parkRestingDiceOnTable(): void {
-    if (this.activeDiceSpecs.length > 0) return;
-    if (!this.isTabletopBackdrop() || !this.layout.topology || !this.dieIvoryMesh || !this.dieCrimsonMesh) {
-      this.diceGroup.visible = false;
-      return;
-    }
-    const [anchorX, anchorZ] = this.findClearDiceSeaSpot();
-    this.diceAnchor = [anchorX, anchorZ];
-    const trayScale = 1.32;
-    const trayY = -0.148;
-    const dieScale = this.diceTrayGroup ? 1.34 : 1.48;
-    const yFloor = this.diceTrayGroup ? trayY + 0.032 * trayScale : -0.132;
-    if (this.diceTrayGroup) {
-      this.diceTrayGroup.position.set(anchorX, trayY, anchorZ);
-      this.diceTrayGroup.scale.setScalar(trayScale);
-      this.diceTrayGroup.visible = true;
-    }
-    const placeDie = (mesh: THREE.Mesh, face: number, ox: number, oz: number, yaw: number) => {
-      const qRest = dieFaceUpQuat(face, yaw);
-      const mRot = new THREE.Matrix4().makeRotationFromQuaternion(qRest);
-      const me = mRot.elements;
-      const supportY = 0.084 * (Math.abs(me[1]) + Math.abs(me[5]) + Math.abs(me[9])) + 0.026;
-      mesh.position.set(anchorX + ox, yFloor + supportY * dieScale, anchorZ + oz);
-      mesh.quaternion.copy(qRest);
-      mesh.scale.setScalar(dieScale);
-      mesh.visible = true;
-    };
-    placeDie(this.dieIvoryMesh, this.lastDiceFaces[0], -0.26, -0.02, 0.28);
-    placeDie(this.dieCrimsonMesh, this.lastDiceFaces[1], 0.26, 0.04, -0.34);
-    if (this.dieEventMesh) this.dieEventMesh.visible = false;
-    this.diceGroup.visible = true;
   }
 
   /** Updates 3D bank resource/dev card stack heights & Longest Road / Largest Army plaques. */
@@ -1188,79 +984,7 @@ export class BoardRenderer {
 
   /** Tosses sculpted 3D Ivory & Crimson pip dice (plus Citadels' Event Die) onto the octagonal walnut & crimson-leather `Ritual_DiceTray`. */
   roll3DDice(d1: number, d2: number, opts?: { citadels?: boolean; barbarianEvent?: boolean }): void {
-    if (!this.dieIvoryMesh || !this.dieCrimsonMesh) return;
-    const f1 = Math.max(1, Math.min(6, d1 | 0));
-    const f2 = Math.max(1, Math.min(6, d2 | 0));
-    this.lastDiceFaces = [f1, f2];
-    const seed = f1 * 13 + f2 * 29 + Math.floor(performance.now() * 0.01);
-    const rand = prng(seed);
-
-    const [anchorX, anchorZ] = this.findClearDiceSeaSpot();
-    this.diceAnchor = [anchorX, anchorZ];
-    const hasTray = Boolean(this.diceTrayGroup);
-    const spreadX = hasTray ? 0.27 : 0.34;
-    const eventZ = hasTray ? 0.26 : 0.54;
-    const mainZ = hasTray ? (opts?.citadels ? -0.15 : 0.0) : 0.0;
-    const edgeSign = anchorX >= 0 ? 1 : -1;
-
-    if (this.diceTrayGroup) {
-      this.diceTrayGroup.position.set(anchorX, WATER - 0.005, anchorZ);
-      this.diceTrayGroup.scale.setScalar(1.32);
-      this.diceTrayGroup.visible = true;
-    }
-
-    const specs: DiceAnimSpec[] = [
-      {
-        mesh: this.dieIvoryMesh,
-        fromX: anchorX + edgeSign * 0.95,
-        fromZ: anchorZ + 0.88,
-        toX: anchorX - spreadX + (rand() - 0.5) * 0.04,
-        toZ: anchorZ + mainZ + (rand() - 0.5) * 0.04,
-        qRest: dieFaceUpQuat(f1, (rand() - 0.5) * 0.9),
-        spinAxis1: new THREE.Vector3(1, 0.22, 0.15).normalize(),
-        spinAxis2: new THREE.Vector3(0.18, 0.35, 1).normalize(),
-        tiltAxis: new THREE.Vector3(0.8, 0, -0.6).normalize(),
-        delayMs: 0,
-      },
-      {
-        mesh: this.dieCrimsonMesh,
-        fromX: anchorX + edgeSign * 1.28,
-        fromZ: anchorZ + 0.96,
-        toX: anchorX + spreadX + (rand() - 0.5) * 0.04,
-        toZ: anchorZ + mainZ + 0.03 + (rand() - 0.5) * 0.04,
-        qRest: dieFaceUpQuat(f2, (rand() - 0.5) * 0.9),
-        spinAxis1: new THREE.Vector3(-0.38, 1, 0.24).normalize(),
-        spinAxis2: new THREE.Vector3(1, 0.12, -0.48).normalize(),
-        tiltAxis: new THREE.Vector3(-0.7, 0, -0.7).normalize(),
-        delayMs: 36,
-      },
-    ];
-
-    if (opts?.citadels && this.dieEventMesh) {
-      const eventFaces = opts.barbarianEvent ? ([1, 3, 6] as const) : ([2, 4, 5] as const);
-      const ef = eventFaces[(f1 + f2) % 3];
-      specs.push({
-        mesh: this.dieEventMesh,
-        fromX: anchorX + edgeSign * 1.12,
-        fromZ: anchorZ + 1.22,
-        toX: anchorX + (rand() - 0.5) * 0.04,
-        toZ: anchorZ + eventZ,
-        qRest: dieFaceUpQuat(ef, (rand() - 0.5) * 0.85),
-        spinAxis1: new THREE.Vector3(0.7, -0.68, 0.22).normalize(),
-        spinAxis2: new THREE.Vector3(0.24, 0.48, 1).normalize(),
-        tiltAxis: new THREE.Vector3(-0.6, 0, 0.8).normalize(),
-        delayMs: 68,
-      });
-      this.dieEventMesh.visible = true;
-    } else if (this.dieEventMesh) {
-      this.dieEventMesh.visible = false;
-    }
-
-    this.dieIvoryMesh.visible = true;
-    this.dieCrimsonMesh.visible = true;
-    this.activeDiceSpecs = specs;
-    this.diceAnimStart = performance.now();
-    this.diceGroup.visible = true;
+    this.dice.roll(d1, d2, opts);
     this.wakeEco();
     this.requestRender();
   }
@@ -1302,7 +1026,7 @@ export class BoardRenderer {
     this.outerDeckHorizon.visible = this._backdrop === 'horizon' || this._backdrop === 'archipelago';
     this.tabletopProps.applyTheme(theme, this.isTabletopBackdrop());
     this.archipelagoScene.applyTheme(theme, this._backdrop === 'archipelago');
-    this.parkRestingDiceOnTable();
+    this.dice.park(this.isTabletopBackdrop());
     this.walnutDeckMat.color.setHex(atm.deckTint);
     this.chartDeckMat.color.setHex(atm.deckTint);
     this.horizonDeckMat.color.setHex(atm.deckTint);
@@ -1444,46 +1168,9 @@ export class BoardRenderer {
     if (models.camel.static) {
       this.glbCamels = createLayeredBatch(this.materials, models.camel, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
     }
-    models.resourceBundles.forEach((bLayers, rIdx) => {
-      if (bLayers.static) {
-        this.glbResourceBundles[rIdx] = createLayeredBatch(
-          this.materials,
-          bLayers,
-          RESOURCE_BURST_CAP,
-          this.glbPiecesGroup,
-          this.sceneDisposables,
-        );
-      }
-    });
-    if (models.dice.ivory && models.dice.crimson) {
-      this.diceGroup.clear();
-      this.diceTrayGroup = null;
-      if (models.tabletopRitual && (models.tabletopRitual.tray.static || models.tabletopRitual.tray.glow)) {
-        const trayGrp = new THREE.Group();
-        if (models.tabletopRitual.tray.static) {
-          const tMesh = new THREE.Mesh(models.tabletopRitual.tray.static, this.materials.static);
-          tMesh.castShadow = tMesh.receiveShadow = true;
-          trayGrp.add(tMesh);
-        }
-        if (models.tabletopRitual.tray.glow) {
-          const tGlow = new THREE.Mesh(models.tabletopRitual.tray.glow, this.materials.glow);
-          trayGrp.add(tGlow);
-        }
-        this.diceGroup.add(trayGrp);
-        this.diceTrayGroup = trayGrp;
-      }
-      this.dieIvoryMesh = new THREE.Mesh(models.dice.ivory, this.diceMaterial);
-      this.dieCrimsonMesh = new THREE.Mesh(models.dice.crimson, this.diceMaterial);
-      this.dieIvoryMesh.castShadow = this.dieIvoryMesh.receiveShadow = true;
-      this.dieCrimsonMesh.castShadow = this.dieCrimsonMesh.receiveShadow = true;
-      this.diceGroup.add(this.dieIvoryMesh, this.dieCrimsonMesh);
-      if (models.dice.event) {
-        this.dieEventMesh = new THREE.Mesh(models.dice.event, this.diceMaterial);
-        this.dieEventMesh.castShadow = this.dieEventMesh.receiveShadow = true;
-        this.dieEventMesh.visible = false;
-        this.diceGroup.add(this.dieEventMesh);
-      }
-    }
+
+    this.bursts.applyModels(models);
+    this.dice.applyModels(models);
 
     if (models.tabletopRitual && (models.tabletopRitual.buoy.static || models.tabletopRitual.buoy.glow)) {
       if (models.tabletopRitual.buoy.static) {
@@ -1627,7 +1314,7 @@ export class BoardRenderer {
     }
 
     this.wakeEco();
-    this.parkRestingDiceOnTable();
+    this.dice.park(this.isTabletopBackdrop());
     this.updatePieces(performance.now());
     this.requestRender();
   }
@@ -1649,7 +1336,7 @@ export class BoardRenderer {
     this.astrolabePortolanMesh.scale.set(astrolabeSpan, 1, astrolabeSpan);
     this.tabletopProps.layoutAroundBoard(moatMaxX, moatMaxZ, this.barbarianPosValue !== null && this.isTabletopBackdrop());
     this.archipelagoScene.layoutAroundBoard(moatMaxX, moatMaxZ);
-    this.parkRestingDiceOnTable();
+    this.dice.park(this.isTabletopBackdrop());
     const r = this.layout.radius + 4.4;
     Object.assign(this.sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r });
     this.sun.shadow.camera.updateProjectionMatrix();
@@ -1700,9 +1387,8 @@ export class BoardRenderer {
     this.raidChannelHolder.visible = false;
     if (this.glbRaidBuoysStatic) commit(this.glbRaidBuoysStatic, 0);
     if (this.glbRaidBuoysGlow) commit(this.glbRaidBuoysGlow, 0);
-    this.activeResourceBursts = [];
-    this.activeDiceSpecs = [];
-    this.diceGroup.visible = false;
+    this.bursts.reset();
+    this.dice.reset();
     if (this.hoveredTile !== -1) {
       this.hoveredTile = -1;
       this.onHoverTile?.(null);
@@ -2333,6 +2019,8 @@ export class BoardRenderer {
     this.raidChannelDisposables = [];
     for (const d of this.disposables) d.dispose();
     for (const d of this.sceneDisposables) d.dispose();
+    this.dice.dispose();
+    this.bursts.dispose();
     this.materials.dispose();
     for (const mat of this.seatEmblemMaterials.values()) {
       mat.map?.dispose();
@@ -3432,144 +3120,13 @@ export class BoardRenderer {
       }
     }
 
-    // 3D Physical Dice Set (`Die_Ivory`, `Die_Crimson`, `Die_Event`) ballistic toss, multi-bounce & exact face settle
     if (ecoActive) {
       this.tabletopProps.updateEco(now);
       this.archipelagoScene.updateEco(now);
     }
-    if (this.diceGroup.visible && this.activeDiceSpecs.length) {
-      const onTabletop = this.isTabletopBackdrop();
-      const totalDiceMs = onTabletop ? DICE_ROLL_MS + 90 : DICE_ROLL_MS + DICE_HOLD_MS + DICE_FADE_MS;
-      const elapsedAll = now - this.diceAnimStart;
-      if (elapsedAll >= totalDiceMs + 90) {
-        this.activeDiceSpecs = [];
-        if (onTabletop) {
-          if (this.dieEventMesh) this.dieEventMesh.visible = false;
-        } else {
-          this.diceGroup.visible = false;
-        }
-      } else {
-        animating = true;
-        const trayScale = 1.32;
-        const dieScaleBase = this.diceTrayGroup ? 1.34 : 1.48;
-        const trayY = onTabletop ? -0.148 : WATER - 0.005;
-        const yFloor = this.diceTrayGroup ? trayY + 0.032 * trayScale : (onTabletop ? -0.132 : WATER + 0.02);
-        if (this.diceTrayGroup) {
-          const trayFade = onTabletop
-            ? 1
-            : elapsedAll > DICE_ROLL_MS + DICE_HOLD_MS
-              ? Math.max(0.001, 1 - smooth01(Math.min(1, (elapsedAll - DICE_ROLL_MS - DICE_HOLD_MS) / DICE_FADE_MS)))
-              : Math.min(1, 0.92 + 0.08 * smooth01(elapsedAll / 120));
-          const trayBob = !onTabletop && ecoActive ? Math.sin(now * 0.0021) * 0.005 : 0;
-          this.diceTrayGroup.position.set(this.diceAnchor[0], trayY + trayBob, this.diceAnchor[1]);
-          this.diceTrayGroup.scale.setScalar(trayScale * trayFade);
-        }
-        const qA = new THREE.Quaternion();
-        const qB = new THREE.Quaternion();
-        const qC = new THREE.Quaternion();
-        const mRot = new THREE.Matrix4();
 
-        for (const ds of this.activeDiceSpecs) {
-          const dt = Math.max(0, elapsedAll - ds.delayMs);
-          let fadeScale = 1;
-          if (!onTabletop && dt > DICE_ROLL_MS + DICE_HOLD_MS) {
-            const uf = Math.min(1, (dt - DICE_ROLL_MS - DICE_HOLD_MS) / DICE_FADE_MS);
-            fadeScale = Math.max(0.001, 1 - smooth01(uf));
-          }
-
-          const uRoll = Math.min(1, dt / DICE_ROLL_MS);
-          let hopH = 0;
-          if (uRoll < 0.48) {
-            const s1 = uRoll / 0.48;
-            const se = smooth01(s1);
-            qA.setFromAxisAngle(ds.spinAxis1, Math.PI * 2 * (0.35 * s1 + 0.65 * se));
-            qB.setFromAxisAngle(ds.spinAxis2, Math.PI * 2 * s1);
-            qC.setFromAxisAngle(ds.tiltAxis, 0.48 * smooth01((s1 - 0.55) / 0.45));
-            q.copy(qC).multiply(qB).multiply(qA).multiply(ds.qRest);
-            hopH = (1 - s1) * 0.72 + 0.46 * 4 * s1 * (1 - s1);
-          } else if (uRoll < 0.73) {
-            const s2 = (uRoll - 0.48) / 0.25;
-            qA.setFromAxisAngle(ds.tiltAxis, 0.48 * (1 - smooth01(s2)) - 0.24 * smooth01(s2));
-            qB.setFromAxisAngle(up, 0.16 * Math.sin(Math.PI * s2));
-            q.copy(qB).multiply(qA).multiply(ds.qRest);
-            hopH = 0.22 * 4 * s2 * (1 - s2);
-          } else if (uRoll < 0.9) {
-            const s3 = (uRoll - 0.73) / 0.17;
-            qA.setFromAxisAngle(ds.tiltAxis, -0.24 * (1 - smooth01(s3)) + 0.085 * smooth01(s3));
-            q.copy(qA).multiply(ds.qRest);
-            hopH = 0.08 * 4 * s3 * (1 - s3);
-          } else if (uRoll < 1) {
-            const s4 = (uRoll - 0.9) / 0.1;
-            qA.setFromAxisAngle(ds.tiltAxis, 0.085 * (1 - smooth01(s4)));
-            q.copy(qA).multiply(ds.qRest);
-            hopH = 0.022 * 4 * s4 * (1 - s4);
-          } else {
-            q.copy(ds.qRest);
-            hopH = 0;
-          }
-
-          mRot.makeRotationFromQuaternion(q);
-          const me = mRot.elements;
-          const supportY = 0.084 * (Math.abs(me[1]) + Math.abs(me[5]) + Math.abs(me[9])) + 0.026;
-          const xyEase = 1 - Math.pow(1 - uRoll, 1.85);
-          const dx = ds.fromX + (ds.toX - ds.fromX) * xyEase;
-          const dz = ds.fromZ + (ds.toZ - ds.fromZ) * xyEase;
-          const dScale = dieScaleBase * fadeScale;
-
-          ds.mesh.position.set(dx, yFloor + supportY * dScale + hopH, dz);
-          ds.mesh.quaternion.copy(q);
-          ds.mesh.scale.setScalar(dScale);
-        }
-      }
-    }
-
-    // 3D Miniature Resource Bundles (`Res_Brick..Res_Ore`) parabolic harvest arcs
-    if (this.activeResourceBursts.length) {
-      const counts = [0, 0, 0, 0, 0];
-      const kept: ResourceBurstInstance[] = [];
-      for (const rb of this.activeResourceBursts) {
-        const age = now - rb.startMs;
-        if (age < 0) {
-          kept.push(rb);
-          animating = true;
-          continue;
-        }
-        if (age >= RESOURCE_BURST_MS) continue;
-        kept.push(rb);
-        animating = true;
-
-        const batch = this.glbResourceBundles[rb.resource];
-        if (!batch || counts[rb.resource] >= RESOURCE_BURST_CAP) continue;
-
-        const u = age / RESOURCE_BURST_MS;
-        const uEase = smooth01(u);
-        const bx = rb.fromX + (rb.toX - rb.fromX) * uEase;
-        const bz = rb.fromZ + (rb.toZ - rb.fromZ) * uEase;
-        const by = TOP + 0.16 + rb.arcHeight * Math.sin(Math.PI * Math.pow(u, 0.85)) + 0.24 * uEase;
-
-        const popIn = Math.min(1, u / 0.2);
-        const fadeOut = 1 - smooth01((u - 0.76) / 0.24);
-        const bScale = Math.max(0.001, easeOutBack(popIn) * fadeOut * 1.24);
-
-        const yaw = rb.yaw0 + u * rb.spinSpeed;
-        const bank = Math.sin(Math.PI * u) * 0.22;
-        euler.set(bank * 0.5, yaw, -bank);
-        qSub.setFromEuler(euler);
-        s.set(bScale, bScale, bScale);
-        p.set(bx, by, bz);
-        setBatchAt(batch, counts[rb.resource]++, m.compose(p, qSub, s), color);
-      }
-      this.activeResourceBursts = kept;
-      for (let r = 0; r < 5; r++) {
-        commitBatch(this.glbResourceBundles[r], counts[r]);
-      }
-    } else {
-      for (let r = 0; r < 5; r++) {
-        if (this.glbResourceBundles[r]?.static?.count) {
-          commitBatch(this.glbResourceBundles[r], 0);
-        }
-      }
-    }
+    animating = this.dice.update(now, ecoActive, this.isTabletopBackdrop()) || animating;
+    animating = this.bursts.update(now) || animating;
 
     const t = Math.min(1, (now - this.robberStart) / ROBBER_MS);
     const from = this.robberFrom ?? this.robberTo;
