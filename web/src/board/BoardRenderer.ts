@@ -31,13 +31,9 @@ import {
   updateSkyDomeColors,
   type BoardBackdrop,
 } from './backdrop';
+import { BoardLayout } from './board-layout';
 import { fishingTexture, harborTexture, missionBadgeTexture, numberTexture, seatEmblemTexture } from './board-textures';
-import {
-  buildCoastalShorelineGeometries,
-  computeMoatFrameBoundary,
-  type FrameEdgeSpec,
-  type FrameVertexSpec,
-} from './coastline';
+import { buildCoastalShorelineGeometries } from './coastline';
 import {
   ACCENT,
   BARBARIAN_PULSE_MS,
@@ -47,7 +43,6 @@ import {
   easeOutBack,
   ECO_ACTIVE_WINDOW_MS,
   FOG_TERRAIN,
-  lattice,
   MAX_SPOTS,
   prng,
   PRODUCTION_BOOST_MS,
@@ -59,9 +54,17 @@ import {
   WATER,
 } from './constants';
 import {
+  BoardMaterials,
+  commit,
+  commitBatch,
+  createLayeredBatch,
+  instanced,
+  setBatchAt,
+  type LayeredBatch,
+} from './instancing';
+import {
   loadPieceModels,
   loadTileModels,
-  type AssetLayers,
   type BarbarianOarMount,
   type PieceModelSet,
   type SheepArcSpec,
@@ -114,7 +117,7 @@ import {
   vertexPlinthFillGeometry,
   vertexPlinthRimGeometry,
 } from './piece-geometry';
-import { createSheepNodeMaterial, evalSheepSpotState } from './sheepMaterial';
+import { evalSheepSpotState } from './sheepMaterial';
 import { buildFallbackDiceTray, TabletopPropsRig, type TabletopState } from './tabletop-props';
 import type {
   BoardData,
@@ -144,59 +147,6 @@ export type {
 const THEME_STORAGE_KEY = 'isle.theme';
 const MOTION_STORAGE_KEY = 'isle.motion';
 
-const THEME_GLOW: Record<
-  BoardTheme,
-  {
-    emissive: number;
-    intensity: number;
-    coolEmissive: number;
-    coolIntensity: number;
-    smokeColor: number;
-    smokeEmissive: number;
-    smokeOpacity: number;
-    veilColor: number;
-    beamColor: number;
-    beamOpacity: number;
-  }
-> = {
-  day: {
-    emissive: 0xffa640,
-    intensity: 0.55,
-    coolEmissive: 0x24c4ff,
-    coolIntensity: 0.55,
-    smokeColor: 0xf5f1e8,
-    smokeEmissive: 0x2b2824,
-    smokeOpacity: 0.58,
-    veilColor: 0xffffff,
-    beamColor: 0xffffff,
-    beamOpacity: 0.44,
-  },
-  sunset: {
-    emissive: 0xff7b1c,
-    intensity: 3.25,
-    coolEmissive: 0x28ccff,
-    coolIntensity: 1.95,
-    smokeColor: 0xffdfcc,
-    smokeEmissive: 0x6b3b28,
-    smokeOpacity: 0.68,
-    veilColor: 0xffe4cf,
-    beamColor: 0xfbf7ef,
-    beamOpacity: 0.78,
-  },
-  night: {
-    emissive: 0xff8e24,
-    intensity: 5.6,
-    coolEmissive: 0x30d2ff,
-    coolIntensity: 3.35,
-    smokeColor: 0xcbd9eb,
-    smokeEmissive: 0x1f3044,
-    smokeOpacity: 0.54,
-    veilColor: 0x9ab4d4,
-    beamColor: 0xf4f8ff,
-    beamOpacity: 0.96,
-  },
-};
-
 export function readSavedMotion(): boolean {
   try {
     const raw = localStorage.getItem(MOTION_STORAGE_KEY);
@@ -214,16 +164,6 @@ export function saveMotion(enabled: boolean): void {
   } catch {
     // Ignore storage access errors.
   }
-}
-
-interface LayeredBatch {
-  static?: THREE.InstancedMesh;
-  tint?: THREE.InstancedMesh;
-  glow?: THREE.InstancedMesh;
-  coolglow?: THREE.InstancedMesh;
-  track?: THREE.InstancedMesh;
-  veil?: THREE.InstancedMesh;
-  beam?: THREE.InstancedMesh;
 }
 
 interface RotorSpot {
@@ -413,9 +353,6 @@ interface DeviceLike {
   lost: Promise<{ reason: string; message: string }>;
 }
 
-/** Margin (world units) kept visible around the outermost tile centres: tiles, harbors & moat frame. */
-const MARGIN_X = 1.58;
-const MARGIN_Z = 1.42;
 const CAMERA_DIR = new THREE.Vector3(0, 10.5, 8.5).normalize();
 /** Pick radius (world units) per target kind. */
 const PICK_RADIUS: Record<PickKind, number> = { vertex: 0.38, edge: 0.32, tile: 0.9 };
@@ -452,15 +389,7 @@ export class BoardRenderer {
   private readonly controls: OrbitControls;
   private readonly board = new THREE.Group();
   private readonly glbPiecesGroup = new THREE.Group();
-  private readonly glbStaticMaterial: THREE.MeshStandardMaterial;
-  private readonly glbSheepMaterial: THREE.MeshStandardNodeMaterial;
-  private readonly glbTintMaterial: THREE.MeshStandardMaterial;
-  private readonly glbTrackMaterial: THREE.MeshStandardMaterial;
-  private readonly glbGlowMaterial: THREE.MeshStandardMaterial;
-  private readonly glbCoolGlowMaterial: THREE.MeshStandardMaterial;
-  private readonly glbVeilMaterial: THREE.MeshStandardMaterial;
-  private readonly glbBeamMaterial: THREE.MeshBasicMaterial;
-  private readonly smokeMaterial: THREE.MeshStandardMaterial;
+  private readonly materials = new BoardMaterials();
   private readonly smokePuffs: THREE.InstancedMesh;
   private pieceModels: PieceModelSet | null = null;
   private tileModels: TileModelSet | null = null;
@@ -484,8 +413,6 @@ export class BoardRenderer {
   private readonly diceMaterial: THREE.MeshStandardMaterial;
   private readonly tabletopProps = new TabletopPropsRig();
   private readonly archipelagoScene = new ArchipelagoSceneRig();
-  private moatMaxX = 4.35;
-  private moatMaxZ = 4.0;
   private lastDiceFaces: [number, number] = [6, 2];
   private diceTrayGroup: THREE.Group | null = null;
   private diceAnchor: [number, number] = [4.5, 2.9];
@@ -574,24 +501,7 @@ export class BoardRenderer {
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly sun: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
-  private topology: Topology | null = null;
-  private lastBoardData: BoardData | null = null;
-  private unionMoatCells: [number, number][] = [];
-  private frameEdges: FrameEdgeSpec[] = [];
-  private frameJoints: FrameVertexSpec[] = [];
-  private frameCompassIndices: number[] = [];
-  private tileXZ: [number, number][] = [];
-  private vertexXZ: [number, number][] = [];
-  private edgeXZ: { x: number; z: number; angle: number }[] = [];
-  /** Unit vector pointing out to sea from each harbor slot. */
-  private harborOut: [number, number][] = [];
-  private harborDockXZ: ([number, number] | null)[] = [];
-  /** Tiles on either side of each edge. */
-  private edgeTiles: number[][] = [];
-  /** Per edge: unit direction towards open water (zero between two sea tiles). */
-  private edgeSeaward: [number, number][] = [];
-  /** Half extents (world units) of the area that must stay in view. */
-  private extent = { x: 6.1, z: 5.45 };
+  private readonly layout = new BoardLayout();
   private readonly numberTextures = new Map<string, THREE.Texture>();
   private readonly harborTextures = new Map<number, THREE.Texture>();
   private readonly fishingTextures = new Map<number, THREE.Texture>();
@@ -821,77 +731,7 @@ export class BoardRenderer {
       this.glbPiecesGroup,
     );
 
-    this.glbStaticMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.68,
-      metalness: 0.12,
-      side: THREE.DoubleSide,
-    });
-    this.glbSheepMaterial = createSheepNodeMaterial();
-    this.glbTintMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.34,
-      metalness: 0.04,
-      side: THREE.DoubleSide,
-    });
-    this.glbTrackMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.24,
-      metalness: 0.28,
-      emissive: 0x222222,
-      emissiveIntensity: 0.42,
-      side: THREE.DoubleSide,
-    });
-    this.glbGlowMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.2,
-      metalness: 0.0,
-      emissive: 0xffa640,
-      emissiveIntensity: 0.55,
-      side: THREE.DoubleSide,
-    });
-    this.glbCoolGlowMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.16,
-      metalness: 0.06,
-      emissive: 0x24c4ff,
-      emissiveIntensity: 0.55,
-      side: THREE.DoubleSide,
-    });
-    this.glbVeilMaterial = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.0,
-      transparent: true,
-      opacity: 0.94,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    this.glbBeamMaterial = new THREE.MeshBasicMaterial({
-      color: 0xfff0c2,
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.42,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    this.smokeMaterial = new THREE.MeshStandardMaterial({
-      color: 0xf5f1e8,
-      emissive: 0x2b2824,
-      roughness: 0.92,
-      metalness: 0.0,
-      transparent: true,
-      opacity: 0.58,
-      depthWrite: false,
-    });
-    this.smokePuffs = this.instanced(smokePuffGeometry, this.smokeMaterial, (MAX_SPOTS + 48) * SMOKE_PUFFS_PER_CHIMNEY);
+    this.smokePuffs = instanced(smokePuffGeometry, this.materials.smoke, (MAX_SPOTS + 48) * SMOKE_PUFFS_PER_CHIMNEY);
     this.smokePuffs.castShadow = this.smokePuffs.receiveShadow = false;
     this.diceMaterial = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -929,20 +769,20 @@ export class BoardRenderer {
     const camelMaterial = std(0xdba23a, { roughness: 0.58, metalness: 0.12, emissive: 0x3b2504 });
     const goldMaterial = std(0xffcf3a, { metalness: 0.5, roughness: 0.3, emissive: 0x5c3d00 });
     const metroMaterial = std(0xffffff, { metalness: 0.45, roughness: 0.3, emissive: 0x2b2000 });
-    this.roads = this.instanced(roadGeometry, pieceMaterial, MAX_SPOTS, true);
-    this.bridges = this.instanced(bridgeGeometry, pieceMaterial, MAX_SPOTS, true);
-    this.camels = this.instanced(camelGeometry, camelMaterial, MAX_SPOTS);
-    this.ships = this.instanced(shipGeometry, pieceMaterial, MAX_SPOTS, true);
+    this.roads = instanced(roadGeometry, pieceMaterial, MAX_SPOTS, true);
+    this.bridges = instanced(bridgeGeometry, pieceMaterial, MAX_SPOTS, true);
+    this.camels = instanced(camelGeometry, camelMaterial, MAX_SPOTS);
+    this.ships = instanced(shipGeometry, pieceMaterial, MAX_SPOTS, true);
     this.scene.add(this.ships);
-    this.settlements = this.instanced(settlementGeometry, pieceMaterial, MAX_SPOTS, true);
-    this.cities = this.instanced(cityGeometry, pieceMaterial, MAX_SPOTS, true);
-    this.knights = this.instanced(knightGeometry, pieceMaterial, MAX_SPOTS, true);
-    this.knightBanners = this.instanced(knightBannerGeometry, goldMaterial, MAX_SPOTS);
-    this.metropolises = this.instanced(metropolisGeometry, metroMaterial, 6, true);
-    this.vertexPlinthRims = this.instanced(vertexPlinthRimGeometry, plinthRimMaterial, MAX_SPOTS);
-    this.vertexPlinthFills = this.instanced(vertexPlinthFillGeometry, plinthFillMaterial, MAX_SPOTS, true);
-    this.roadPlinthRims = this.instanced(roadPlinthRimGeometry, plinthRimMaterial, MAX_SPOTS);
-    this.roadPlinthFills = this.instanced(roadPlinthFillGeometry, plinthFillMaterial, MAX_SPOTS, true);
+    this.settlements = instanced(settlementGeometry, pieceMaterial, MAX_SPOTS, true);
+    this.cities = instanced(cityGeometry, pieceMaterial, MAX_SPOTS, true);
+    this.knights = instanced(knightGeometry, pieceMaterial, MAX_SPOTS, true);
+    this.knightBanners = instanced(knightBannerGeometry, goldMaterial, MAX_SPOTS);
+    this.metropolises = instanced(metropolisGeometry, metroMaterial, 6, true);
+    this.vertexPlinthRims = instanced(vertexPlinthRimGeometry, plinthRimMaterial, MAX_SPOTS);
+    this.vertexPlinthFills = instanced(vertexPlinthFillGeometry, plinthFillMaterial, MAX_SPOTS, true);
+    this.roadPlinthRims = instanced(roadPlinthRimGeometry, plinthRimMaterial, MAX_SPOTS);
+    this.roadPlinthFills = instanced(roadPlinthFillGeometry, plinthFillMaterial, MAX_SPOTS, true);
     this.vertexPlinthRims.castShadow = this.roadPlinthRims.castShadow = false;
     this.vertexPlinthFills.castShadow = this.roadPlinthFills.castShadow = false;
     this.seatEmblems.visible = this._colorblind;
@@ -965,9 +805,9 @@ export class BoardRenderer {
 
     const markerMaterial = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthWrite: false });
     this.markers = {
-      vertex: this.instanced(vertexMarkerGeometry, markerMaterial, MAX_SPOTS, true),
-      edge: this.instanced(edgeMarkerGeometry, markerMaterial, MAX_SPOTS, true),
-      tile: this.instanced(tileMarkerGeometry, markerMaterial, MAX_SPOTS, true),
+      vertex: instanced(vertexMarkerGeometry, markerMaterial, MAX_SPOTS, true),
+      edge: instanced(edgeMarkerGeometry, markerMaterial, MAX_SPOTS, true),
+      tile: instanced(tileMarkerGeometry, markerMaterial, MAX_SPOTS, true),
     };
     for (const m of Object.values(this.markers)) {
       m.castShadow = m.receiveShadow = false;
@@ -980,7 +820,7 @@ export class BoardRenderer {
       opacity: 0.9,
       depthWrite: false,
     });
-    this.workshopOverlays = this.instanced(tileMarkerGeometry, workshopOverlayMaterial, MAX_SPOTS, true);
+    this.workshopOverlays = instanced(tileMarkerGeometry, workshopOverlayMaterial, MAX_SPOTS, true);
     this.workshopOverlays.castShadow = this.workshopOverlays.receiveShadow = false;
     this.workshopOverlays.renderOrder = 11;
     this.scene.add(this.workshopOverlays);
@@ -1039,16 +879,7 @@ export class BoardRenderer {
       shallowsMaterial,
       workshopOverlayMaterial,
       this.workshopOverlays,
-      this.glbStaticMaterial,
-      this.glbSheepMaterial,
-      this.glbTintMaterial,
-      this.glbTrackMaterial,
-      this.glbGlowMaterial,
-      this.glbCoolGlowMaterial,
-      this.glbVeilMaterial,
-      this.glbBeamMaterial,
       this.diceMaterial,
-      this.smokeMaterial,
       this.smokePuffs,
       pieceMaterial,
       plinthRimMaterial,
@@ -1101,8 +932,8 @@ export class BoardRenderer {
     void loadTileModels().then((models) => {
       if (!models || this.disposed) return;
       this.tileModels = models;
-      if (this.lastBoardData && this.topology) {
-        this.updateBoard(this.lastBoardData);
+      if (this.layout.data && this.layout.topology) {
+        this.updateBoard(this.layout.data);
       }
       this.wakeEco();
       this.requestRender();
@@ -1175,17 +1006,17 @@ export class BoardRenderer {
     if (!items.length || !this._ecoMotion || !this.pieceModels) return;
     const now = performance.now();
     const perTileCount = new Map<number, number>();
-    const topo = this.topology;
+    const topo = this.layout.topology;
 
     for (const item of items) {
       const { tile, seat, resource } = item;
-      if (resource < 0 || resource >= 5 || tile < 0 || tile >= this.tileXZ.length) continue;
+      if (resource < 0 || resource >= 5 || tile < 0 || tile >= this.layout.tileXZ.length) continue;
       if (!this.glbResourceBundles[resource]?.static) continue;
 
       const idxOnTile = perTileCount.get(tile) ?? 0;
       perTileCount.set(tile, idxOnTile + 1);
 
-      const [tx, tz] = this.tileXZ[tile];
+      const [tx, tz] = this.layout.tileXZ[tile];
       const spreadAng = idxOnTile * 2.15 + resource * 1.1;
       const fromX = tx + Math.cos(spreadAng) * 0.24;
       const fromZ = tz + Math.sin(spreadAng) * 0.24;
@@ -1202,8 +1033,8 @@ export class BoardRenderer {
             break;
           }
         }
-        if (bestV >= 0 && this.vertexXZ[bestV]) {
-          const [vx, vz] = this.vertexXZ[bestV];
+        if (bestV >= 0 && this.layout.vertexXZ[bestV]) {
+          const [vx, vz] = this.layout.vertexXZ[bestV];
           toX = vx + 0.26;
           toZ = vz - 0.18;
         }
@@ -1268,38 +1099,29 @@ export class BoardRenderer {
     this.requestRender();
   }
 
-  private frameOuterProjection(dx: number, dz: number): number {
-    let best = 0;
-    for (const jt of this.frameJoints) {
-      const proj = jt.x * dx + jt.z * dz;
-      if (proj > best) best = proj;
-    }
-    return best;
-  }
-
   /** Places the 3D dice tray in the wide-open foreground SE (or SW) ocean outside both the sand beach, harbors, and moat frame. */
   private findClearDiceSeaSpot(): [number, number] {
     const dirs = [
       [0.82, 0.5724],
       [-0.82, 0.5724],
     ] as const;
-    const terrain = this.lastBoardData?.terrain;
+    const terrain = this.layout.data?.terrain;
     const blockedSet = new Set([
-      ...(this.lastBoardData?.pirateLairs ?? []),
-      ...(this.lastBoardData?.deepShoals ?? []),
+      ...(this.layout.data?.pirateLairs ?? []),
+      ...(this.layout.data?.deepShoals ?? []),
     ]);
 
     let chosen: [number, number] = [5.1, 3.45];
     let bestScore = Infinity;
     for (const [dx, dz] of dirs) {
       let coastProj = 2.6;
-      for (let t = 0; t < this.tileXZ.length; t++) {
+      for (let t = 0; t < this.layout.tileXZ.length; t++) {
         if (terrain && terrain[t] === SEA_TERRAIN && !blockedSet.has(t)) continue;
-        const [tx, tz] = this.tileXZ[t];
+        const [tx, tz] = this.layout.tileXZ[t];
         const proj = tx * dx + tz * dz;
         if (proj > coastProj) coastProj = proj;
       }
-      const frameProj = this.frameOuterProjection(dx, dz);
+      const frameProj = this.layout.frameOuterProjection(dx, dz);
       const dist = Math.max(coastProj + 2.08, frameProj > 0 ? frameProj + 1.02 : 0);
       if (dist < bestScore) {
         bestScore = dist;
@@ -1316,7 +1138,7 @@ export class BoardRenderer {
   /** Stations the octagonal dice tray & resting 3D dice permanently on the SE tabletop (`walnut` / `chart`). */
   private parkRestingDiceOnTable(): void {
     if (this.activeDiceSpecs.length > 0) return;
-    if (!this.isTabletopBackdrop() || !this.topology || !this.dieIvoryMesh || !this.dieCrimsonMesh) {
+    if (!this.isTabletopBackdrop() || !this.layout.topology || !this.dieIvoryMesh || !this.dieCrimsonMesh) {
       this.diceGroup.visible = false;
       return;
     }
@@ -1459,8 +1281,8 @@ export class BoardRenderer {
     if (this._colorblind === enabled) return;
     this._colorblind = enabled;
     this.seatEmblems.visible = enabled;
-    if (this.lastBoardData && this.topology) {
-      this.updateBoard(this.lastBoardData);
+    if (this.layout.data && this.layout.topology) {
+      this.updateBoard(this.layout.data);
     }
     this.updatePieces(performance.now());
     this.requestRender();
@@ -1501,49 +1323,39 @@ export class BoardRenderer {
     this.rimLight.color.setHex(cfg.rimColor);
     this.rimLight.intensity = cfg.rimIntensity;
     this.rimLight.position.set(cfg.rimPos[0], cfg.rimPos[1], cfg.rimPos[2]);
-    const glowCfg = THEME_GLOW[theme];
-    this.glbGlowMaterial.emissive.setHex(glowCfg.emissive);
-    this.glbGlowMaterial.emissiveIntensity = glowCfg.intensity;
-    this.glbCoolGlowMaterial.emissive.setHex(glowCfg.coolEmissive);
-    this.glbCoolGlowMaterial.emissiveIntensity = glowCfg.coolIntensity;
-    this.glbVeilMaterial.color.setHex(glowCfg.veilColor);
-    this.glbBeamMaterial.color.setHex(glowCfg.beamColor);
-    this.glbBeamMaterial.opacity = glowCfg.beamOpacity;
-    this.smokeMaterial.color.setHex(glowCfg.smokeColor);
-    this.smokeMaterial.emissive.setHex(glowCfg.smokeEmissive);
-    this.smokeMaterial.opacity = glowCfg.smokeOpacity;
+    this.materials.applyTheme(theme);
     this.rebuildInnerLagoon();
     this.updateFogBounds();
   }
 
   private rebuildInnerLagoon(): void {
-    if (!this.unionMoatCells.length) return;
-    const terrain = this.lastBoardData?.terrain;
+    if (!this.layout.unionMoatCells.length) return;
+    const terrain = this.layout.data?.terrain;
     const landCenters: [number, number][] = [];
-    for (let t = 0; t < this.tileXZ.length; t++) {
+    for (let t = 0; t < this.layout.tileXZ.length; t++) {
       const code = terrain ? terrain[t] : 0;
       if (code !== undefined && code >= 0 && code !== SEA_TERRAIN && code !== FOG_TERRAIN) {
-        landCenters.push(this.tileXZ[t]);
+        landCenters.push(this.layout.tileXZ[t]);
       }
     }
     const atm = BACKDROP_ATMOSPHERES[this._backdrop][this._theme];
     this.innerLagoon.geometry.dispose();
-    this.innerLagoon.geometry = buildInnerLagoonGeometry(this.unionMoatCells, landCenters, atm);
+    this.innerLagoon.geometry = buildInnerLagoonGeometry(this.layout.unionMoatCells, landCenters, atm);
   }
 
   private syncRaidChannelVisibility(): void {
-    const showChannel = this.barbarianPosValue !== null && this.isTabletopBackdrop() && Boolean(this.topology);
+    const showChannel = this.barbarianPosValue !== null && this.isTabletopBackdrop() && Boolean(this.layout.topology);
     this.raidChannelHolder.visible = showChannel;
-    this.tabletopProps.layoutAroundBoard(this.moatMaxX, this.moatMaxZ, showChannel);
-    if (!showChannel || !this.topology) return;
+    this.tabletopProps.layoutAroundBoard(this.layout.moatMaxX, this.layout.moatMaxZ, showChannel);
+    if (!showChannel || !this.layout.topology) return;
     const steps = this.barbarianStepsValue;
-    const key = `${this.tileXZ.length}:${steps}`;
+    const key = `${this.layout.tileXZ.length}:${steps}`;
     if (this.raidChannelKey === key) return;
     this.raidChannelKey = key;
     this.raidChannelHolder.clear();
     for (const d of this.raidChannelDisposables) d.dispose();
     this.raidChannelDisposables = [];
-    const waypoints = Array.from({ length: steps }, (_, i) => this.barbarianWaypoint(i, steps));
+    const waypoints = Array.from({ length: steps }, (_, i) => this.layout.barbarianWaypoint(i, steps));
     const built = buildBarbarianRaidChannel(
       waypoints,
       this.innerLagoonMat,
@@ -1554,94 +1366,14 @@ export class BoardRenderer {
     this.raidChannelDisposables = built.disposables;
   }
 
-  private createLayeredBatch(layers: AssetLayers, capacity: number, target: THREE.Object3D, disposables: { dispose(): void }[]): LayeredBatch {
-    const batch: LayeredBatch = {};
-    if (layers.static) {
-      batch.static = this.instanced(layers.static, this.glbStaticMaterial, capacity);
-      target.add(batch.static);
-      disposables.push(batch.static);
-    }
-    if (layers.tint) {
-      batch.tint = this.instanced(layers.tint, this.glbTintMaterial, capacity, true);
-      target.add(batch.tint);
-      disposables.push(batch.tint);
-    }
-    if (layers.track) {
-      batch.track = this.instanced(layers.track, this.glbTrackMaterial, capacity, true);
-      target.add(batch.track);
-      disposables.push(batch.track);
-    }
-    if (layers.glow) {
-      batch.glow = this.instanced(layers.glow, this.glbGlowMaterial, capacity);
-      batch.glow.castShadow = false;
-      target.add(batch.glow);
-      disposables.push(batch.glow);
-    }
-    if (layers.coolglow) {
-      batch.coolglow = this.instanced(layers.coolglow, this.glbCoolGlowMaterial, capacity);
-      batch.coolglow.castShadow = false;
-      target.add(batch.coolglow);
-      disposables.push(batch.coolglow);
-    }
-    if (layers.veil) {
-      batch.veil = this.instanced(layers.veil, this.glbVeilMaterial, capacity);
-      batch.veil.castShadow = batch.veil.receiveShadow = false;
-      batch.veil.renderOrder = 3;
-      target.add(batch.veil);
-      disposables.push(batch.veil);
-    }
-    if (layers.beam) {
-      batch.beam = this.instanced(layers.beam, this.glbBeamMaterial, capacity);
-      batch.beam.castShadow = batch.beam.receiveShadow = false;
-      batch.beam.renderOrder = 4;
-      target.add(batch.beam);
-      disposables.push(batch.beam);
-    }
-    return batch;
-  }
-
-  private setBatchAt(
-    batch: LayeredBatch | null,
-    index: number,
-    matrix: THREE.Matrix4,
-    colorHelper: THREE.Color,
-    tintHex?: number,
-    trackHex?: number,
-  ) {
-    if (!batch) return;
-    batch.static?.setMatrixAt(index, matrix);
-    if (batch.tint) {
-      batch.tint.setMatrixAt(index, matrix);
-      if (tintHex !== undefined) batch.tint.setColorAt(index, colorHelper.setHex(tintHex));
-    }
-    if (batch.track) {
-      batch.track.setMatrixAt(index, matrix);
-      if (trackHex !== undefined) batch.track.setColorAt(index, colorHelper.setHex(trackHex));
-    }
-    batch.glow?.setMatrixAt(index, matrix);
-    batch.coolglow?.setMatrixAt(index, matrix);
-    batch.veil?.setMatrixAt(index, matrix);
-    batch.beam?.setMatrixAt(index, matrix);
-  }
-
-  private commitBatch(batch: LayeredBatch | null, count: number) {
-    if (!batch) return;
-    if (batch.static) this.commit(batch.static, count);
-    if (batch.tint) this.commit(batch.tint, count);
-    if (batch.track) this.commit(batch.track, count);
-    if (batch.glow) this.commit(batch.glow, count);
-    if (batch.coolglow) this.commit(batch.coolglow, count);
-    if (batch.veil) this.commit(batch.veil, count);
-    if (batch.beam) this.commit(batch.beam, count);
-  }
-
   private applyPieceModels(models: PieceModelSet): void {
     this.pieceModels = models;
-    this.glbRoads = this.createLayeredBatch(models.road, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
-    this.glbSettlements = this.createLayeredBatch(models.settlement, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
-    this.glbCities = this.createLayeredBatch(models.city, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
+    this.glbRoads = createLayeredBatch(this.materials, models.road, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
+    this.glbSettlements = createLayeredBatch(this.materials, models.settlement, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
+    this.glbCities = createLayeredBatch(this.materials, models.city, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
     if (models.city.flagStatic || models.city.flagTint) {
-      this.glbCityFlags = this.createLayeredBatch(
+      this.glbCityFlags = createLayeredBatch(
+        this.materials,
         { static: models.city.flagStatic, tint: models.city.flagTint },
         MAX_SPOTS,
         this.glbPiecesGroup,
@@ -1649,9 +1381,10 @@ export class BoardRenderer {
       );
     }
     if (models.metropolis.static) {
-      this.glbMetropolises = this.createLayeredBatch(models.metropolis, 12, this.glbPiecesGroup, this.sceneDisposables);
+      this.glbMetropolises = createLayeredBatch(this.materials, models.metropolis, 12, this.glbPiecesGroup, this.sceneDisposables);
       if (models.metropolis.crownStatic || models.metropolis.crownTrack) {
-        this.glbMetroCrowns = this.createLayeredBatch(
+        this.glbMetroCrowns = createLayeredBatch(
+          this.materials,
           { static: models.metropolis.crownStatic, track: models.metropolis.crownTrack },
           12,
           this.glbPiecesGroup,
@@ -1660,17 +1393,19 @@ export class BoardRenderer {
       }
     }
     if (models.knight.static) {
-      this.glbKnights = this.createLayeredBatch(models.knight, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
+      this.glbKnights = createLayeredBatch(this.materials, models.knight, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
     }
     if (models.knightBanner.static) {
-      this.glbKnightBanners = this.createLayeredBatch(
+      this.glbKnightBanners = createLayeredBatch(
+        this.materials,
         models.knightBanner,
         MAX_SPOTS,
         this.glbPiecesGroup,
         this.sceneDisposables,
       );
       if (models.knightBanner.flagStatic || models.knightBanner.flagTint || models.knightBanner.flagCoolGlow) {
-        this.glbKnightBannerFlags = this.createLayeredBatch(
+        this.glbKnightBannerFlags = createLayeredBatch(
+          this.materials,
           {
             static: models.knightBanner.flagStatic,
             tint: models.knightBanner.flagTint,
@@ -1682,7 +1417,8 @@ export class BoardRenderer {
         );
       }
       if (models.knightBanner.crownStatic || models.knightBanner.crownCoolGlow) {
-        this.glbKnightCrowns = this.createLayeredBatch(
+        this.glbKnightCrowns = createLayeredBatch(
+          this.materials,
           { static: models.knightBanner.crownStatic, coolglow: models.knightBanner.crownCoolGlow },
           MAX_SPOTS,
           this.glbPiecesGroup,
@@ -1691,12 +1427,13 @@ export class BoardRenderer {
       }
     }
     if (models.ship.static) {
-      this.glbShips = this.createLayeredBatch(models.ship, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
+      this.glbShips = createLayeredBatch(this.materials, models.ship, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
     }
     if (models.bridge.static || models.bridge.tint) {
-      this.glbBridges = this.createLayeredBatch(models.bridge, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
+      this.glbBridges = createLayeredBatch(this.materials, models.bridge, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
       if (models.bridge.flagStatic || models.bridge.flagTint) {
-        this.glbBridgeFlags = this.createLayeredBatch(
+        this.glbBridgeFlags = createLayeredBatch(
+          this.materials,
           { static: models.bridge.flagStatic, tint: models.bridge.flagTint },
           MAX_SPOTS * 2,
           this.glbPiecesGroup,
@@ -1705,11 +1442,12 @@ export class BoardRenderer {
       }
     }
     if (models.camel.static) {
-      this.glbCamels = this.createLayeredBatch(models.camel, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
+      this.glbCamels = createLayeredBatch(this.materials, models.camel, MAX_SPOTS, this.glbPiecesGroup, this.sceneDisposables);
     }
     models.resourceBundles.forEach((bLayers, rIdx) => {
       if (bLayers.static) {
-        this.glbResourceBundles[rIdx] = this.createLayeredBatch(
+        this.glbResourceBundles[rIdx] = createLayeredBatch(
+          this.materials,
           bLayers,
           RESOURCE_BURST_CAP,
           this.glbPiecesGroup,
@@ -1723,12 +1461,12 @@ export class BoardRenderer {
       if (models.tabletopRitual && (models.tabletopRitual.tray.static || models.tabletopRitual.tray.glow)) {
         const trayGrp = new THREE.Group();
         if (models.tabletopRitual.tray.static) {
-          const tMesh = new THREE.Mesh(models.tabletopRitual.tray.static, this.glbStaticMaterial);
+          const tMesh = new THREE.Mesh(models.tabletopRitual.tray.static, this.materials.static);
           tMesh.castShadow = tMesh.receiveShadow = true;
           trayGrp.add(tMesh);
         }
         if (models.tabletopRitual.tray.glow) {
-          const tGlow = new THREE.Mesh(models.tabletopRitual.tray.glow, this.glbGlowMaterial);
+          const tGlow = new THREE.Mesh(models.tabletopRitual.tray.glow, this.materials.glow);
           trayGrp.add(tGlow);
         }
         this.diceGroup.add(trayGrp);
@@ -1749,7 +1487,7 @@ export class BoardRenderer {
 
     if (models.tabletopRitual && (models.tabletopRitual.buoy.static || models.tabletopRitual.buoy.glow)) {
       if (models.tabletopRitual.buoy.static) {
-        this.glbRaidBuoysStatic = this.instanced(models.tabletopRitual.buoy.static, this.glbStaticMaterial, 12);
+        this.glbRaidBuoysStatic = instanced(models.tabletopRitual.buoy.static, this.materials.static, 12);
         this.glbPiecesGroup.add(this.glbRaidBuoysStatic);
         this.sceneDisposables.push(this.glbRaidBuoysStatic);
       }
@@ -1758,7 +1496,7 @@ export class BoardRenderer {
           color: 0xffffff,
           vertexColors: true,
         });
-        this.glbRaidBuoysGlow = this.instanced(models.tabletopRitual.buoy.glow, this.raidBuoyFireMat, 12, true);
+        this.glbRaidBuoysGlow = instanced(models.tabletopRitual.buoy.glow, this.raidBuoyFireMat, 12, true);
         this.glbRaidBuoysGlow.castShadow = false;
         this.glbPiecesGroup.add(this.glbRaidBuoysGlow);
         this.sceneDisposables.push(this.raidBuoyFireMat, this.glbRaidBuoysGlow);
@@ -1778,17 +1516,17 @@ export class BoardRenderer {
 
     if (models.robber.static) {
       this.robber.clear();
-      const rStatic = new THREE.Mesh(models.robber.static, this.glbStaticMaterial);
+      const rStatic = new THREE.Mesh(models.robber.static, this.materials.static);
       rStatic.castShadow = rStatic.receiveShadow = true;
       rStatic.rotation.y = Math.PI * 0.42;
       this.robber.add(rStatic);
       if (models.robber.glow) {
-        const rGlow = new THREE.Mesh(models.robber.glow, this.glbGlowMaterial);
+        const rGlow = new THREE.Mesh(models.robber.glow, this.materials.glow);
         rGlow.rotation.y = Math.PI * 0.42;
         this.robber.add(rGlow);
       }
       if (models.robber.veil) {
-        const rVeil = new THREE.Mesh(models.robber.veil, this.glbVeilMaterial);
+        const rVeil = new THREE.Mesh(models.robber.veil, this.materials.veil);
         rVeil.rotation.y = Math.PI * 0.42;
         rVeil.renderOrder = 3;
         this.robber.add(rVeil);
@@ -1797,15 +1535,15 @@ export class BoardRenderer {
 
     if (models.pirateShip.static) {
       this.pirate.clear();
-      const pStatic = new THREE.Mesh(models.pirateShip.static, this.glbStaticMaterial);
+      const pStatic = new THREE.Mesh(models.pirateShip.static, this.materials.static);
       pStatic.castShadow = pStatic.receiveShadow = true;
       this.pirate.add(pStatic);
       if (models.pirateShip.glow) {
-        const pGlow = new THREE.Mesh(models.pirateShip.glow, this.glbGlowMaterial);
+        const pGlow = new THREE.Mesh(models.pirateShip.glow, this.materials.glow);
         this.pirate.add(pGlow);
       }
       if (models.pirateShip.veil) {
-        const pVeil = new THREE.Mesh(models.pirateShip.veil, this.glbVeilMaterial);
+        const pVeil = new THREE.Mesh(models.pirateShip.veil, this.materials.veil);
         pVeil.renderOrder = 3;
         this.pirate.add(pVeil);
       }
@@ -1862,7 +1600,7 @@ export class BoardRenderer {
 
       if (models.barbarianShip.oar && models.barbarianShip.oarMounts.length) {
         this.barbarianOarMounts = models.barbarianShip.oarMounts;
-        const oars = this.instanced(
+        const oars = instanced(
           models.barbarianShip.oar,
           this.barbarianSailMat,
           models.barbarianShip.oarMounts.length,
@@ -1882,7 +1620,7 @@ export class BoardRenderer {
       bFlagship.castShadow = bFlagship.receiveShadow = true;
       this.barbarianShip.add(bFlagship);
       if (models.pirateShip.glow) {
-        const bGlow = new THREE.Mesh(models.pirateShip.glow, this.glbGlowMaterial);
+        const bGlow = new THREE.Mesh(models.pirateShip.glow, this.materials.glow);
         bGlow.scale.setScalar(1.14);
         this.barbarianShip.add(bGlow);
       }
@@ -1903,45 +1641,16 @@ export class BoardRenderer {
 
   /** Island geometry: spot positions, moat frame boundary, framing and shadow bounds. */
   private setTopology(topology: Topology) {
-    this.topology = topology;
-    this.tileXZ = [];
-    for (let i = 0; i < topology.tilePos.length; i += 2) this.tileXZ.push(lattice(topology.tilePos[i], topology.tilePos[i + 1]));
-    this.vertexXZ = [];
-    for (let i = 0; i < topology.vertexPos.length; i += 2) this.vertexXZ.push(lattice(topology.vertexPos[i], topology.vertexPos[i + 1]));
-    this.edgeXZ = [];
-    for (let e = 0; e < topology.edgeVertices.length / 2; e++) {
-      const [ax, az] = this.vertexXZ[topology.edgeVertices[2 * e]];
-      const [bx, bz] = this.vertexXZ[topology.edgeVertices[2 * e + 1]];
-      this.edgeXZ.push({ x: (ax + bx) / 2, z: (az + bz) / 2, angle: -Math.atan2(bz - az, bx - ax) });
-    }
-    this.edgeTiles = this.edgeXZ.map(() => []);
-    for (let t = 0; t < this.tileXZ.length; t++) {
-      const corners = topology.tileVertices.subarray(t * 6, t * 6 + 6);
-      for (let e = 0; e < this.edgeXZ.length; e++) {
-        if (corners.includes(topology.edgeVertices[2 * e]) && corners.includes(topology.edgeVertices[2 * e + 1])) this.edgeTiles[e].push(t);
-      }
-    }
-    const moat = computeMoatFrameBoundary(topology);
-    this.unionMoatCells = moat.unionCells;
-    this.frameEdges = moat.edges;
-    this.frameJoints = moat.joints;
-    this.frameCompassIndices = moat.compassIndices;
+    this.layout.setTopology(topology);
+    const { moatMaxX, moatMaxZ } = this.layout;
     this.raidChannelKey = '';
-    const astrolabeSpan = Math.max(moat.maxAbsX, moat.maxAbsZ) * 3.15 + 3.6;
+    const astrolabeSpan = Math.max(moatMaxX, moatMaxZ) * 3.15 + 3.6;
     this.astrolabeBrassMesh.scale.set(astrolabeSpan, 1, astrolabeSpan);
     this.astrolabePortolanMesh.scale.set(astrolabeSpan, 1, astrolabeSpan);
-    this.moatMaxX = moat.maxAbsX;
-    this.moatMaxZ = moat.maxAbsZ;
-    this.tabletopProps.layoutAroundBoard(moat.maxAbsX, moat.maxAbsZ, this.barbarianPosValue !== null && this.isTabletopBackdrop());
-    this.archipelagoScene.layoutAroundBoard(moat.maxAbsX, moat.maxAbsZ);
+    this.tabletopProps.layoutAroundBoard(moatMaxX, moatMaxZ, this.barbarianPosValue !== null && this.isTabletopBackdrop());
+    this.archipelagoScene.layoutAroundBoard(moatMaxX, moatMaxZ);
     this.parkRestingDiceOnTable();
-    const maxX = Math.max(...this.tileXZ.map(([x]) => Math.abs(x)));
-    const maxZ = Math.max(...this.tileXZ.map(([, z]) => Math.abs(z)));
-    this.extent = {
-      x: Math.max(maxX + MARGIN_X, moat.maxAbsX + 0.12),
-      z: Math.max(maxZ + MARGIN_Z, moat.maxAbsZ + 0.12),
-    };
-    const r = Math.max(maxX, maxZ, moat.maxAbsX, moat.maxAbsZ) + 4.4;
+    const r = this.layout.radius + 4.4;
     Object.assign(this.sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r });
     this.sun.shadow.camera.updateProjectionMatrix();
     this.resize();
@@ -1951,32 +1660,13 @@ export class BoardRenderer {
    * Builds true concave-bay-hugging golden sand beaches & turquoise coral-reef
    * shallows directly from Land-Sea boundary loops, plus seaward edge normals.
    */
-  private setLand(terrain: number[], _islands: number[]) {
-    const isWater = (t: number | undefined) => t === undefined || terrain[t] === SEA_TERRAIN || terrain[t] === FOG_TERRAIN;
+  private setLand(topology: Topology, terrain: number[]) {
     this.beach.geometry.dispose();
     this.shallows.geometry.dispose();
-    if (this.topology) {
-      const coastal = buildCoastalShorelineGeometries(this.topology, this.vertexXZ, terrain);
-      this.beach.geometry = coastal.beach;
-      this.shallows.geometry = coastal.shallows;
-    } else {
-      this.beach.geometry = new THREE.BufferGeometry();
-      this.shallows.geometry = new THREE.BufferGeometry();
-    }
-
-    // Away from the land tile of an edge, towards the water.
-    const outward = (e: number): [number, number] => {
-      const landTile = this.edgeTiles[e].find((t) => !isWater(t));
-      const seaTile = this.edgeTiles[e].find((t) => isWater(t));
-      const { x, z } = this.edgeXZ[e];
-      if (landTile === undefined) return [0, 0];
-      const [cx, cz] = this.tileXZ[landTile];
-      if (seaTile === undefined && this.edgeTiles[e].length > 1) return [0, 0];
-      const len = Math.hypot(x - cx, z - cz);
-      return len > 1e-6 ? [(x - cx) / len, (z - cz) / len] : [0, 0];
-    };
-    this.edgeSeaward = this.edgeXZ.map((_, e) => outward(e));
-    this.harborOut = [...this.topology!.harborEdges].map((e) => this.edgeSeaward[e] ?? [0, 0]);
+    const coastal = buildCoastalShorelineGeometries(topology, this.layout.vertexXZ, terrain);
+    this.beach.geometry = coastal.beach;
+    this.shallows.geometry = coastal.shallows;
+    this.layout.setTerrain(terrain);
     this.rebuildInnerLagoon();
   }
 
@@ -1987,7 +1677,7 @@ export class BoardRenderer {
 
   /** Rebuilds tiles, number tokens, decorations and harbors for a new map. */
   setBoard(data: BoardData, topology: Topology) {
-    if (topology !== this.topology) this.setTopology(topology);
+    if (topology !== this.layout.topology) this.setTopology(topology);
     this.controls.target.set(0, 0, 0);
     this.camera.position.copy(CAMERA_DIR).multiplyScalar(this.fitDistance || 14);
     this.controls.update();
@@ -2008,8 +1698,8 @@ export class BoardRenderer {
     this.barbarianPulseStart = -1e9;
     this.barbarianShip.visible = false;
     this.raidChannelHolder.visible = false;
-    if (this.glbRaidBuoysStatic) this.commit(this.glbRaidBuoysStatic, 0);
-    if (this.glbRaidBuoysGlow) this.commit(this.glbRaidBuoysGlow, 0);
+    if (this.glbRaidBuoysStatic) commit(this.glbRaidBuoysStatic, 0);
+    if (this.glbRaidBuoysGlow) commit(this.glbRaidBuoysGlow, 0);
     this.activeResourceBursts = [];
     this.activeDiceSpecs = [];
     this.diceGroup.visible = false;
@@ -2032,7 +1722,7 @@ export class BoardRenderer {
     deepShoals,
     spiceIslands,
   }: BoardData) {
-    this.lastBoardData = {
+    this.layout.data = {
       terrain: [...terrain],
       numbers: [...numbers],
       harbors: [...harbors],
@@ -2043,7 +1733,7 @@ export class BoardRenderer {
       deepShoals: deepShoals ? [...deepShoals] : undefined,
       spiceIslands: spiceIslands ? [...spiceIslands] : undefined,
     };
-    this.setLand(terrain, islands);
+    this.setLand(this.layout.topology!, terrain);
     for (const d of this.disposables) d.dispose();
     this.disposables = [];
     this.board.clear();
@@ -2064,7 +1754,7 @@ export class BoardRenderer {
     this.shoalFishGold = null;
     this.shoalFishSilver = null;
     this.shoalFishSpots = [];
-    this.harborDockXZ = [];
+    this.layout.harborDockXZ = [];
     this.boardSprites = [];
 
     const spiceSet = spiceIslands?.length ? new Set(spiceIslands) : undefined;
@@ -2084,14 +1774,14 @@ export class BoardRenderer {
     const fallbackLand = land.filter((t) => !this.tileModels?.tiles[terrain[t]]?.static);
     if (fallbackLand.length) {
       const tileMaterial = std(0xffffff);
-      const tiles = this.instanced(hexGeometry, tileMaterial, fallbackLand.length, true);
+      const tiles = instanced(hexGeometry, tileMaterial, fallbackLand.length, true);
       tiles.castShadow = false;
       fallbackLand.forEach((t, i) => {
-        const [x, z] = this.tileXZ[t];
+        const [x, z] = this.layout.tileXZ[t];
         tiles.setMatrixAt(i, m.makeTranslation(x, TILE_HEIGHT / 2, z));
         tiles.setColorAt(i, color.setHex(TERRAIN_COLORS[terrain[t]]));
       });
-      this.commit(tiles, fallbackLand.length);
+      commit(tiles, fallbackLand.length);
       this.board.add(tiles);
       this.disposables.push(tileMaterial, tiles);
     }
@@ -2104,13 +1794,13 @@ export class BoardRenderer {
         const matching = land.filter((t) => terrain[t] === code);
         if (!matching.length) continue;
 
-        const batch = this.createLayeredBatch(tileEntry, matching.length, this.board, this.disposables);
+        const batch = createLayeredBatch(this.materials, tileEntry, matching.length, this.board, this.disposables);
         if (code === 1 && batch.static) {
           // Prevent clustered multi-tier pine trees from casting dark self-shadow blotches onto lower boughs
           batch.static.receiveShadow = false;
         }
         const rotors =
-          tileEntry.rotor && this.instanced(tileEntry.rotor, this.glbStaticMaterial, matching.length);
+          tileEntry.rotor && instanced(tileEntry.rotor, this.materials.static, matching.length);
         const rotorSpots: RotorSpot[] = [];
         if (rotors) {
           this.board.add(rotors);
@@ -2126,7 +1816,7 @@ export class BoardRenderer {
           instBuf.setUsage(THREE.DynamicDrawUsage);
           sheepGeo.setAttribute('aSheepGait', new THREE.InterleavedBufferAttribute(instBuf, 4, 0));
           sheepGeo.setAttribute('aSheepXform', new THREE.InterleavedBufferAttribute(instBuf, 4, 4));
-          sheepMesh = this.instanced(sheepGeo, this.glbSheepMaterial, sheepCap);
+          sheepMesh = instanced(sheepGeo, this.materials.sheep, sheepCap);
           this.board.add(sheepMesh);
           this.disposables.push(sheepGeo, sheepMesh);
           this.pastureSheep = sheepMesh;
@@ -2135,7 +1825,8 @@ export class BoardRenderer {
 
         const cartBatch =
           code === 4 && (tileEntry.cartStatic || tileEntry.cartCoolGlow || tileEntry.cartVeil)
-            ? this.createLayeredBatch(
+            ? createLayeredBatch(
+                this.materials,
                 { static: tileEntry.cartStatic, coolglow: tileEntry.cartCoolGlow, veil: tileEntry.cartVeil },
                 matching.length,
                 this.board,
@@ -2147,7 +1838,7 @@ export class BoardRenderer {
         }
 
         matching.forEach((t, i) => {
-          const [cx, cz] = this.tileXZ[t];
+          const [cx, cz] = this.layout.tileXZ[t];
           const rand = prng(t * 7919 + code * 3571 + 17);
           // On Spice Village tiles, pick the exact 60-deg step whose SW (-0.44, +0.24) meadow/terrace is open low ground!
           const step = spiceSet?.has(t)
@@ -2158,7 +1849,7 @@ export class BoardRenderer {
           const yaw = (step * Math.PI) / 3;
           q.setFromAxisAngle(up, yaw);
           m.compose(p.set(cx, 0, cz), q, s);
-          this.setBatchAt(batch, i, m, color);
+          setBatchAt(batch, i, m, color);
 
           if (rotors && tileEntry.rotorPivot && tileEntry.rotorAxis) {
             const piv = new THREE.Vector3(...tileEntry.rotorPivot).applyQuaternion(q);
@@ -2198,7 +1889,7 @@ export class BoardRenderer {
               slideAxis,
             };
             this.mountainCartSpots.push(cSpot);
-            this.setBatchAt(cartBatch, i, m.compose(p.set(cSpot.x, cSpot.y, cSpot.z), cSpot.baseQuat, s), color);
+            setBatchAt(cartBatch, i, m.compose(p.set(cSpot.x, cSpot.y, cSpot.z), cSpot.baseQuat, s), color);
           }
 
           // Brick kiln chimney on Hills (code=0) & lumberjack campfire on Forest (code=1)
@@ -2211,21 +1902,22 @@ export class BoardRenderer {
           }
         });
 
-        this.commitBatch(batch, matching.length);
-        if (rotors) this.commit(rotors, rotorSpots.length);
-        if (cartBatch) this.commitBatch(cartBatch, this.mountainCartSpots.length);
+        commitBatch(batch, matching.length);
+        if (rotors) commit(rotors, rotorSpots.length);
+        if (cartBatch) commitBatch(cartBatch, this.mountainCartSpots.length);
       }
     }
 
     if (sea.length) {
       const seaModel = this.tileModels?.tiles[SEA_TERRAIN];
       if (seaModel?.static) {
-        const seaBatch = this.createLayeredBatch(seaModel, sea.length, this.board, this.disposables);
+        const seaBatch = createLayeredBatch(this.materials, seaModel, sea.length, this.board, this.disposables);
         const blockedSea = new Set([...(pirateLairs ?? []), ...(deepShoals ?? [])]);
         const openSea = sea.filter((t) => !blockedSea.has(t));
         const hasBuoy = Boolean(seaModel.buoyStatic || seaModel.buoyGlow || seaModel.buoyCoolGlow || seaModel.buoyVeil);
         if (hasBuoy && openSea.length) {
-          this.seaBuoys = this.createLayeredBatch(
+          this.seaBuoys = createLayeredBatch(
+            this.materials,
             {
               static: seaModel.buoyStatic,
               glow: seaModel.buoyGlow,
@@ -2241,12 +1933,12 @@ export class BoardRenderer {
         const buoyPivot = seaModel.buoyPivot ?? [0, 0.068, 0];
         s.set(1, 1, 1);
         sea.forEach((t, i) => {
-          const [cx, cz] = this.tileXZ[t];
+          const [cx, cz] = this.layout.tileXZ[t];
           const rand = prng(t * 5381 + 61);
           const step = Math.floor(rand() * 6);
           const yaw = (step * Math.PI) / 3;
           q.setFromAxisAngle(up, yaw);
-          this.setBatchAt(seaBatch, i, m.compose(p.set(cx, seaBaseY, cz), q, s), color);
+          setBatchAt(seaBatch, i, m.compose(p.set(cx, seaBaseY, cz), q, s), color);
           if (this.seaBuoys && !blockedSea.has(t)) {
             vTmp.set(buoyPivot[0], buoyPivot[1], buoyPivot[2]).applyQuaternion(q);
             this.seaBuoySpots.push({
@@ -2259,13 +1951,13 @@ export class BoardRenderer {
             });
           }
         });
-        this.commitBatch(seaBatch, sea.length);
+        commitBatch(seaBatch, sea.length);
       } else {
         const ringMaterial = new THREE.MeshBasicMaterial({ color: TERRAIN_COLORS[SEA_TERRAIN], transparent: true, opacity: 0.55, depthWrite: false });
-        const rings = this.instanced(seaRingGeometry, ringMaterial, sea.length);
+        const rings = instanced(seaRingGeometry, ringMaterial, sea.length);
         rings.castShadow = rings.receiveShadow = false;
-        sea.forEach((t, i) => rings.setMatrixAt(i, m.makeTranslation(this.tileXZ[t][0], -0.12, this.tileXZ[t][1])));
-        this.commit(rings, sea.length);
+        sea.forEach((t, i) => rings.setMatrixAt(i, m.makeTranslation(this.layout.tileXZ[t][0], -0.12, this.layout.tileXZ[t][1])));
+        commit(rings, sea.length);
         this.board.add(rings);
         this.disposables.push(ringMaterial, rings);
       }
@@ -2273,17 +1965,17 @@ export class BoardRenderer {
     if (fog.length) {
       const fogModel = this.tileModels?.tiles[FOG_TERRAIN];
       if (fogModel?.static) {
-        const fogBatch = this.createLayeredBatch(fogModel, fog.length, this.board, this.disposables);
+        const fogBatch = createLayeredBatch(this.materials, fogModel, fog.length, this.board, this.disposables);
         const fogSolidRotors =
-          fogModel.rotor && this.instanced(fogModel.rotor, this.glbStaticMaterial, fog.length);
+          fogModel.rotor && instanced(fogModel.rotor, this.materials.static, fog.length);
         const fogVeilRotors =
-          fogModel.veilRotor && this.instanced(fogModel.veilRotor, this.glbVeilMaterial, fog.length);
+          fogModel.veilRotor && instanced(fogModel.veilRotor, this.materials.veil, fog.length);
         const fogBeaconStatic =
-          fogModel.beaconStatic && this.instanced(fogModel.beaconStatic, this.glbStaticMaterial, fog.length);
+          fogModel.beaconStatic && instanced(fogModel.beaconStatic, this.materials.static, fog.length);
         const fogBeaconGlow =
-          fogModel.beaconGlow && this.instanced(fogModel.beaconGlow, this.glbGlowMaterial, fog.length);
+          fogModel.beaconGlow && instanced(fogModel.beaconGlow, this.materials.glow, fog.length);
         const fogBeamRotors =
-          fogModel.beamRotor && this.instanced(fogModel.beamRotor, this.glbBeamMaterial, fog.length);
+          fogModel.beamRotor && instanced(fogModel.beamRotor, this.materials.beam, fog.length);
 
         const cloudSpots: RotorSpot[] = [];
         const beaconSpots: RotorSpot[] = [];
@@ -2321,13 +2013,13 @@ export class BoardRenderer {
 
         const fogBaseY = -0.06;
         fog.forEach((t, i) => {
-          const [cx, cz] = this.tileXZ[t];
+          const [cx, cz] = this.layout.tileXZ[t];
           const rand = prng(t * 4999 + 83);
           const step = [-1, 0, 1][Math.floor(rand() * 3)];
           const yaw = (step * Math.PI) / 3;
           q.setFromAxisAngle(up, yaw);
           m.compose(p.set(cx, fogBaseY, cz), q, s);
-          this.setBatchAt(fogBatch, i, m, color);
+          setBatchAt(fogBatch, i, m, color);
 
           if ((fogSolidRotors || fogVeilRotors) && fogModel.rotorPivot && fogModel.rotorAxis) {
             const piv = new THREE.Vector3(...fogModel.rotorPivot).applyQuaternion(q);
@@ -2367,18 +2059,18 @@ export class BoardRenderer {
             fogBeamRotors?.setMatrixAt(i, bm);
           }
         });
-        this.commitBatch(fogBatch, fog.length);
-        if (fogSolidRotors) this.commit(fogSolidRotors, cloudSpots.length);
-        if (fogVeilRotors) this.commit(fogVeilRotors, cloudSpots.length);
-        if (fogBeaconStatic) this.commit(fogBeaconStatic, beaconSpots.length);
-        if (fogBeaconGlow) this.commit(fogBeaconGlow, beaconSpots.length);
-        if (fogBeamRotors) this.commit(fogBeamRotors, beaconSpots.length);
+        commitBatch(fogBatch, fog.length);
+        if (fogSolidRotors) commit(fogSolidRotors, cloudSpots.length);
+        if (fogVeilRotors) commit(fogVeilRotors, cloudSpots.length);
+        if (fogBeaconStatic) commit(fogBeaconStatic, beaconSpots.length);
+        if (fogBeaconGlow) commit(fogBeaconGlow, beaconSpots.length);
+        if (fogBeamRotors) commit(fogBeamRotors, beaconSpots.length);
       } else {
         const fogMaterial = std(TERRAIN_COLORS[FOG_TERRAIN], { transparent: true, opacity: 0.55, roughness: 0.9 });
-        const pads = this.instanced(fogPadGeometry, fogMaterial, fog.length);
+        const pads = instanced(fogPadGeometry, fogMaterial, fog.length);
         pads.castShadow = false;
-        fog.forEach((t, i) => pads.setMatrixAt(i, m.makeTranslation(this.tileXZ[t][0], -0.09, this.tileXZ[t][1])));
-        this.commit(pads, fog.length);
+        fog.forEach((t, i) => pads.setMatrixAt(i, m.makeTranslation(this.layout.tileXZ[t][0], -0.09, this.layout.tileXZ[t][1])));
+        commit(pads, fog.length);
         this.board.add(pads);
         this.disposables.push(fogMaterial, pads);
       }
@@ -2412,7 +2104,7 @@ export class BoardRenderer {
     const nextKnights = new Map<number, Piece & { level: number; active: boolean }>();
     (knights ?? []).forEach((k) => {
       const prev = this.knightPieces.get(k.vertex);
-      const [x, z] = this.vertexXZ[k.vertex] ?? [0, 0];
+      const [x, z] = this.layout.vertexXZ[k.vertex] ?? [0, 0];
       const angle = -Math.atan2(z, x);
       const born = prev && prev.owner === k.owner && prev.level === k.level ? prev.born : now;
       nextKnights.set(k.vertex, { x, z, angle, owner: k.owner, level: k.level, active: k.active, born });
@@ -2420,16 +2112,16 @@ export class BoardRenderer {
     this.knightPieces = nextKnights;
     this.metropolisPieces = (metropolises ?? []).flatMap((v, track) => {
       if (v === null || v === undefined) return [];
-      const [x, z] = this.vertexXZ[v] ?? [0, 0];
+      const [x, z] = this.layout.vertexXZ[v] ?? [0, 0];
       return [{ vertex: v, x, z, angle: -Math.atan2(z, x), track }];
     });
     const nextShips = new Map<number, Piece>();
     (ships ?? []).forEach((owner, e) => {
       if (owner === EMPTY) return;
       const prev = this.shipPieces.get(e);
-      const { x, z, angle } = this.edgeXZ[e];
+      const { x, z, angle } = this.layout.edgeXZ[e];
       // Coastal ships sit off the beach, bow along the edge.
-      const [ox, oz] = this.edgeSeaward[e] ?? [0, 0];
+      const [ox, oz] = this.layout.edgeSeaward[e] ?? [0, 0];
       const coastal = ox !== 0 || oz !== 0;
       const at = { x: x + ox * (coastal ? 0.42 : 0), z: z + oz * (coastal ? 0.42 : 0), angle };
       nextShips.set(e, { ...at, owner, born: prev?.owner === owner ? prev.born : now });
@@ -2438,33 +2130,33 @@ export class BoardRenderer {
 
     const nextBridges = new Map<number, Piece>();
     (bridges ?? []).forEach((owner, e) => {
-      if (owner === EMPTY || e < 0 || e >= this.edgeXZ.length) return;
+      if (owner === EMPTY || e < 0 || e >= this.layout.edgeXZ.length) return;
       const prev = this.bridgePieces.get(e);
-      const { x, z, angle } = this.edgeXZ[e];
+      const { x, z, angle } = this.layout.edgeXZ[e];
       nextBridges.set(e, prev?.owner === owner ? prev : { x, z, angle, owner, born: now });
     });
     this.bridgePieces = nextBridges;
 
     const nextCamels = new Map<number, Piece>();
-    const camelEdges = (camels ?? []).filter((e) => e >= 0 && e < this.edgeXZ.length);
+    const camelEdges = (camels ?? []).filter((e) => e >= 0 && e < this.layout.edgeXZ.length);
     const seenEdgeCounts = new Map<number, number>();
     camelEdges.forEach((e, idx) => {
       const dup = seenEdgeCounts.get(e) ?? 0;
       seenEdgeCounts.set(e, dup + 1);
       const key = e * 16 + dup;
       const prev = this.camelPieces.get(key);
-      const spot = this.edgeXZ[e];
+      const spot = this.layout.edgeXZ[e];
       const tx = Math.cos(spot.angle);
       const tz = -Math.sin(spot.angle);
       const nx = Math.sin(spot.angle);
       const nz = Math.cos(spot.angle);
-      const [ox, oz] = this.edgeSeaward[e] ?? [0, 0];
+      const [ox, oz] = this.layout.edgeSeaward[e] ?? [0, 0];
       const inlandSign = ox !== 0 || oz !== 0 ? (nx * ox + nz * oz > 0 ? -1 : 1) : 1;
       const side = dup % 2 === 0 ? inlandSign : -inlandSign;
       let angle = spot.angle;
       const neighbor = camelEdges[idx + 1] ?? camelEdges[idx - 1];
-      if (neighbor !== undefined && neighbor !== e && this.edgeXZ[neighbor]) {
-        const ns = this.edgeXZ[neighbor];
+      if (neighbor !== undefined && neighbor !== e && this.layout.edgeXZ[neighbor]) {
+        const ns = this.layout.edgeXZ[neighbor];
         const dirX = idx + 1 < camelEdges.length ? ns.x - spot.x : spot.x - ns.x;
         const dirZ = idx + 1 < camelEdges.length ? ns.z - spot.z : spot.z - ns.z;
         if (dirX * tx + dirZ * tz < 0) angle += Math.PI;
@@ -2481,7 +2173,7 @@ export class BoardRenderer {
       this.pirateFrom = this.pirateTo = null;
     } else {
       this.pirateTile = pirate;
-      const [px, pz] = this.tileXZ[pirate] ?? [0, 0];
+      const [px, pz] = this.layout.tileXZ[pirate] ?? [0, 0];
       const to: [number, number] = [px, pz];
       const moved = this.pirateTo !== null && (to[0] !== this.pirateTo[0] || to[1] !== this.pirateTo[1]);
       if (animate && moved) {
@@ -2504,7 +2196,7 @@ export class BoardRenderer {
       const steps = barbarianSteps && barbarianSteps > 1 ? barbarianSteps : 7;
       this.barbarianPosValue = barbarianPos;
       this.barbarianStepsValue = steps;
-      const wp = this.barbarianWaypoint(barbarianPos, steps);
+      const wp = this.layout.barbarianWaypoint(barbarianPos, steps);
       const to: [number, number] = [wp.x, wp.z];
       const warning = barbarianPos >= steps - 2;
       const moved =
@@ -2529,7 +2221,7 @@ export class BoardRenderer {
     roads.forEach((owner, e) => {
       if (owner === EMPTY) return;
       const prev = this.roadPieces.get(e);
-      const { x, z, angle } = this.edgeXZ[e];
+      const { x, z, angle } = this.layout.edgeXZ[e];
       nextRoads.set(e, prev?.owner === owner ? prev : { x, z, angle, owner, born: now });
     });
     this.roadPieces = nextRoads;
@@ -2540,14 +2232,14 @@ export class BoardRenderer {
       const owner = b & ~CITY_FLAG;
       const city = (b & CITY_FLAG) !== 0;
       const prev = this.buildingPieces.get(v);
-      const [x, z] = this.vertexXZ[v];
+      const [x, z] = this.layout.vertexXZ[v];
       // Face buildings towards the island centre.
       const angle = -Math.atan2(z, x);
       nextBuildings.set(v, prev && prev.owner === owner && prev.city === city ? prev : { x, z, angle, owner, city, born: now });
     });
     this.buildingPieces = nextBuildings;
 
-    const [rx, rz] = this.tileXZ[robber] ?? [0, 0];
+    const [rx, rz] = this.layout.tileXZ[robber] ?? [0, 0];
     const to: [number, number] = [rx + 0.42, rz + 0.12];
     if (animate && (to[0] !== this.robberTo[0] || to[1] !== this.robberTo[1]) && this.robberFrom !== null) {
       this.robberFrom = [this.robber.position.x, this.robber.position.z];
@@ -2582,7 +2274,7 @@ export class BoardRenderer {
   /** Screen position (CSS pixels, relative to the container) of a spot. */
   project(kind: PickKind, id: number): { x: number; y: number } {
     const [x, z] =
-      kind === 'tile' ? this.tileXZ[id] : kind === 'vertex' ? this.vertexXZ[id] : [this.edgeXZ[id].x, this.edgeXZ[id].z];
+      kind === 'tile' ? this.layout.tileXZ[id] : kind === 'vertex' ? this.layout.vertexXZ[id] : [this.layout.edgeXZ[id].x, this.layout.edgeXZ[id].z];
     const v = new THREE.Vector3(x, TOP + 0.1, z).project(this.camera);
     return { x: ((v.x + 1) / 2) * this.container.clientWidth, y: ((1 - v.y) / 2) * this.container.clientHeight };
   }
@@ -2641,6 +2333,7 @@ export class BoardRenderer {
     this.raidChannelDisposables = [];
     for (const d of this.disposables) d.dispose();
     for (const d of this.sceneDisposables) d.dispose();
+    this.materials.dispose();
     for (const mat of this.seatEmblemMaterials.values()) {
       mat.map?.dispose();
       mat.dispose();
@@ -2669,8 +2362,8 @@ export class BoardRenderer {
     if (!hit) return -1;
     let best = -1;
     let bestDist = TILE_HOVER_RADIUS;
-    for (let t = 0; t < this.tileXZ.length; t++) {
-      const [x, z] = this.tileXZ[t];
+    for (let t = 0; t < this.layout.tileXZ.length; t++) {
+      const [x, z] = this.layout.tileXZ[t];
       const d = Math.hypot(hit.x - x, hit.z - z);
       if (d < bestDist) {
         bestDist = d;
@@ -2686,7 +2379,7 @@ export class BoardRenderer {
     let best = -1;
     let bestDist = PICK_RADIUS[h.kind];
     for (const id of h.ids) {
-      const [x, z] = h.kind === 'tile' ? this.tileXZ[id] : h.kind === 'vertex' ? this.vertexXZ[id] : [this.edgeXZ[id].x, this.edgeXZ[id].z];
+      const [x, z] = h.kind === 'tile' ? this.layout.tileXZ[id] : h.kind === 'vertex' ? this.layout.vertexXZ[id] : [this.layout.edgeXZ[id].x, this.layout.edgeXZ[id].z];
       const d = Math.hypot(hit.x - x, hit.z - z);
       if (d < bestDist) {
         bestDist = d;
@@ -2697,7 +2390,7 @@ export class BoardRenderer {
   }
 
   private harborAt(ev: PointerEvent): number {
-    if (!this.harborDockXZ.length) return -1;
+    if (!this.layout.harborDockXZ.length) return -1;
     const rect = this.container.getBoundingClientRect();
     if (!rect.width || !rect.height) return -1;
     const px = ev.clientX - rect.left;
@@ -2712,11 +2405,11 @@ export class BoardRenderer {
     const vProj = new THREE.Vector3();
     const sculpted = Boolean(this.tileModels?.harbor?.static);
 
-    for (let slot = 0; slot < this.harborDockXZ.length; slot++) {
-      const dock = this.harborDockXZ[slot];
+    for (let slot = 0; slot < this.layout.harborDockXZ.length; slot++) {
+      const dock = this.layout.harborDockXZ[slot];
       if (!dock) continue;
       const [dx, dz] = dock;
-      const [ox, oz] = this.harborOut[slot] ?? [0, 0];
+      const [ox, oz] = this.layout.harborOut[slot] ?? [0, 0];
 
       if (seaHit) {
         const wDist = Math.hypot(seaHit.x - dx, seaHit.z - dz) / 0.56;
@@ -2944,7 +2637,7 @@ export class BoardRenderer {
     const up = new THREE.Vector3(0, 1, 0);
     const color = new THREE.Color();
 
-    // Subtle candle/hearth breathing in sunset/night themes + boost during active resource production
+    // Glow flares while tiles produce
     let prodFlare = 0;
     for (const [tile, started] of this.productionBoosts) {
       const age = now - started;
@@ -2955,13 +2648,8 @@ export class BoardRenderer {
         prodFlare = Math.max(prodFlare, Math.sin((age / PRODUCTION_BOOST_MS) * Math.PI));
       }
     }
-    const glowCfg = THEME_GLOW[this._theme];
-    const hearthWave =
-      ecoActive && this._theme !== 'day' ? 1 + 0.065 * Math.sin(now * 0.0042) + 0.035 * Math.sin(now * 0.0097) : 1;
-    const crystalWave =
-      ecoActive && this._theme !== 'day' ? 1 + 0.08 * Math.sin(now * 0.0031 + 1.2) : 1;
-    this.glbGlowMaterial.emissiveIntensity = glowCfg.intensity * hearthWave + prodFlare * 0.75;
-    this.glbCoolGlowMaterial.emissiveIntensity = glowCfg.coolIntensity * crystalWave + prodFlare * 0.45;
+
+    this.materials.breathe(now, this._theme, ecoActive, prodFlare);
 
     // Spin tile rotors (wheat-field windmills, gold-canyon waterwheels, fog-vortex mist clouds)
     for (const group of this.tileRotorGroups) {
@@ -2981,7 +2669,7 @@ export class BoardRenderer {
         q.copy(spot.baseQuat).premultiply(qSub);
         group.mesh.setMatrixAt(idx, m.compose(p.set(spot.x, spot.y, spot.z), q, s));
       });
-      this.commit(group.mesh, group.spots.length);
+      commit(group.mesh, group.spots.length);
     }
 
     // Wave coastal harbor swallowtail pennants & pirate-lair battle flags in the sea breeze
@@ -2995,7 +2683,7 @@ export class BoardRenderer {
         qSub.setFromEuler(euler);
         bg.mesh.setMatrixAt(idx, m.compose(p.set(hb.x, hb.y, hb.z), qSub, s));
       });
-      this.commit(bg.mesh, bg.spots.length);
+      commit(bg.mesh, bg.spots.length);
     }
     if (this.harborSkiffs && this.harborSkiffSpots.length) {
       s.set(1, 1, 1);
@@ -3007,7 +2695,7 @@ export class BoardRenderer {
         qSub.setFromEuler(euler);
         this.harborSkiffs!.setMatrixAt(idx, m.compose(p.set(sk.x, sk.y + bob, sk.z), qSub, s));
       });
-      this.commit(this.harborSkiffs, this.harborSkiffSpots.length);
+      commit(this.harborSkiffs, this.harborSkiffSpots.length);
     }
 
     // Board frame corner compass needles gently oscillating in the sea breeze
@@ -3018,9 +2706,9 @@ export class BoardRenderer {
           ? Math.sin(now * 0.0022 + cn.phase) * 0.14 + Math.sin(now * 0.0053 + cn.phase * 1.7) * 0.045
           : 0;
         qSub.setFromAxisAngle(up, nYaw);
-        this.setBatchAt(this.compassNeedles, idx, m.compose(p.set(cn.x, cn.y, cn.z), qSub, s), color);
+        setBatchAt(this.compassNeedles, idx, m.compose(p.set(cn.x, cn.y, cn.z), qSub, s), color);
       });
-      this.commitBatch(this.compassNeedles, this.compassNeedleSpots.length);
+      commitBatch(this.compassNeedles, this.compassNeedleSpots.length);
     }
 
     // Open-ocean `Tile_Sea__buoy_*` channel bell buoys swaying on waves (yielding when Pirate Ship occupies tile)
@@ -3034,9 +2722,9 @@ export class BoardRenderer {
         const pitch = ecoActive ? Math.cos(now * 0.0021 + sb.phase * 0.85) * 0.065 : 0;
         euler.set(roll, sb.yaw, pitch);
         qSub.setFromEuler(euler);
-        this.setBatchAt(this.seaBuoys, nBuoy++, m.compose(p.set(sb.x, sb.y + bob, sb.z), qSub, s), color);
+        setBatchAt(this.seaBuoys, nBuoy++, m.compose(p.set(sb.x, sb.y + bob, sb.z), qSub, s), color);
       }
-      this.commitBatch(this.seaBuoys, nBuoy);
+      commitBatch(this.seaBuoys, nBuoy);
     }
 
     // Fishermen & Explorers shoals: 1 regal gold fish + 2 silver-cobalt fish leaping along parabolic arcs
@@ -3109,8 +2797,8 @@ export class BoardRenderer {
           this.shoalFishSilver.setMatrixAt(nSilver++, m);
         }
       }
-      if (this.shoalFishGold) this.commit(this.shoalFishGold, nGold);
-      if (this.shoalFishSilver) this.commit(this.shoalFishSilver, nSilver);
+      if (this.shoalFishGold) commit(this.shoalFishGold, nGold);
+      if (this.shoalFishSilver) commit(this.shoalFishSilver, nSilver);
     }
 
     // Pasture 5 frolicking sheep running with full multi-joint leg/knee/head/tail gait along meadow arcs
@@ -3158,7 +2846,7 @@ export class BoardRenderer {
         this.pastureSheep!.setMatrixAt(idx, m.makeTranslation(wx, baseY + st.hopY, wz));
       });
       if (this.pastureSheepInstBuf) this.pastureSheepInstBuf.needsUpdate = true;
-      this.commit(this.pastureSheep, this.pastureSheepSpots.length);
+      commit(this.pastureSheep, this.pastureSheepSpots.length);
     }
 
     // Mountains sapphire-laden minecart gliding smoothly back-and-forth along iron rails
@@ -3177,9 +2865,9 @@ export class BoardRenderer {
           cs.y + cs.slideAxis.y * ds,
           cs.z + cs.slideAxis.z * ds,
         );
-        this.setBatchAt(this.mountainCarts, idx, m.compose(p, cs.baseQuat, s), color);
+        setBatchAt(this.mountainCarts, idx, m.compose(p, cs.baseQuat, s), color);
       });
-      this.commitBatch(this.mountainCarts, this.mountainCartSpots.length);
+      commitBatch(this.mountainCarts, this.mountainCartSpots.length);
     }
 
     const placeProcedural = (mesh: THREE.InstancedMesh, i: number, piece: Piece, y: number) => {
@@ -3205,7 +2893,7 @@ export class BoardRenderer {
         q.setFromAxisAngle(up, piece.angle);
         s.set(kr, kr, kr);
         p.set(piece.x, TOP + 0.006 + dropY, piece.z);
-        this.setBatchAt(this.glbRoads, n++, m.compose(p, q, s), color, ownerHex);
+        setBatchAt(this.glbRoads, n++, m.compose(p, q, s), color, ownerHex);
 
         p.set(piece.x, TOP + dropY, piece.z);
         this.roadPlinthRims.setMatrixAt(nRoadPlinth, m.compose(p, q, s));
@@ -3216,10 +2904,10 @@ export class BoardRenderer {
         placeProcedural(this.roads, n++, piece, TOP + 0.045);
       }
     }
-    if (this.glbRoads) this.commitBatch(this.glbRoads, n);
-    else this.commit(this.roads, n);
-    this.commit(this.roadPlinthRims, nRoadPlinth);
-    this.commit(this.roadPlinthFills, nRoadPlinth);
+    if (this.glbRoads) commitBatch(this.glbRoads, n);
+    else commit(this.roads, n);
+    commit(this.roadPlinthRims, nRoadPlinth);
+    commit(this.roadPlinthFills, nRoadPlinth);
 
     let nbr = 0;
     let nbrFlags = 0;
@@ -3235,7 +2923,7 @@ export class BoardRenderer {
         q.setFromAxisAngle(up, piece.angle);
         s.set(kb, kb, kb);
         p.set(piece.x, baseY, piece.z);
-        this.setBatchAt(this.glbBridges, nbr++, m.compose(p, q, s), color, ownerHex);
+        setBatchAt(this.glbBridges, nbr++, m.compose(p, q, s), color, ownerHex);
         if (this.glbBridgeFlags && bridgeFlagMounts.length) {
           bridgeFlagMounts.forEach((mnt, mi) => {
             piv.set(mnt.pivot[0] * kb, mnt.pivot[1] * kb, mnt.pivot[2] * kb).applyQuaternion(q);
@@ -3244,7 +2932,7 @@ export class BoardRenderer {
             euler.set(0, piece.angle + mnt.yaw + waveYaw, waveRoll);
             qSub.setFromEuler(euler);
             p.set(piece.x + piv.x, baseY + piv.y, piece.z + piv.z);
-            this.setBatchAt(this.glbBridgeFlags, nbrFlags++, m.compose(p, qSub, s), color, ownerHex);
+            setBatchAt(this.glbBridgeFlags, nbrFlags++, m.compose(p, qSub, s), color, ownerHex);
           });
         }
       } else {
@@ -3252,10 +2940,10 @@ export class BoardRenderer {
       }
     }
     if (this.glbBridges) {
-      this.commitBatch(this.glbBridges, nbr);
-      this.commitBatch(this.glbBridgeFlags, nbrFlags);
+      commitBatch(this.glbBridges, nbr);
+      commitBatch(this.glbBridgeFlags, nbrFlags);
     } else {
-      this.commit(this.bridges, nbr);
+      commit(this.bridges, nbr);
     }
 
     let ncm = 0;
@@ -3274,7 +2962,7 @@ export class BoardRenderer {
         const sc = kc * 0.92;
         s.set(sc, sc, sc);
         p.set(piece.x, TOP + bobY + (1 - Math.min(1, tc * 1.4)) * 1.1, piece.z);
-        this.setBatchAt(this.glbCamels, ncm++, m.compose(p, q, s), color);
+        setBatchAt(this.glbCamels, ncm++, m.compose(p, q, s), color);
       } else {
         q.setFromAxisAngle(up, piece.angle);
         s.set(kc, kc, kc);
@@ -3282,8 +2970,8 @@ export class BoardRenderer {
         this.camels.setMatrixAt(ncm++, m.compose(p, q, s));
       }
     }
-    if (this.glbCamels) this.commitBatch(this.glbCamels, ncm);
-    else this.commit(this.camels, ncm);
+    if (this.glbCamels) commitBatch(this.glbCamels, ncm);
+    else commit(this.camels, ncm);
 
     let nsh = 0;
     for (const [edgeId, piece] of this.shipPieces) {
@@ -3300,15 +2988,15 @@ export class BoardRenderer {
       p.set(piece.x, WATER + bob + (1 - Math.min(1, ts * 1.4)) * 1.1, piece.z);
       m.compose(p, q, s);
       if (this.glbShips) {
-        this.setBatchAt(this.glbShips, nsh++, m, color, PLAYER_COLORS[piece.owner]);
+        setBatchAt(this.glbShips, nsh++, m, color, PLAYER_COLORS[piece.owner]);
       } else {
         this.ships.setMatrixAt(nsh, m);
         this.ships.setColorAt(nsh, color.setHex(PLAYER_COLORS[piece.owner]));
         nsh++;
       }
     }
-    if (this.glbShips) this.commitBatch(this.glbShips, nsh);
-    else this.commit(this.ships, nsh);
+    if (this.glbShips) commitBatch(this.glbShips, nsh);
+    else commit(this.ships, nsh);
 
     if (this.pirateTo) {
       const tp = Math.min(1, (now - this.pirateStart) / ROBBER_MS);
@@ -3370,7 +3058,7 @@ export class BoardRenderer {
           p.set(mnt.pivot[0] * bScale, mnt.pivot[1] * bScale, mnt.pivot[2] * bScale);
           this.barbarianOars!.setMatrixAt(oi, m.compose(p, qSub, s));
         });
-        this.commit(this.barbarianOars, this.barbarianOarMounts.length);
+        commit(this.barbarianOars, this.barbarianOarMounts.length);
       }
 
       const usingGlbPirate = Boolean(this.pieceModels?.pirateShip.static);
@@ -3436,7 +3124,7 @@ export class BoardRenderer {
         s.set(1, 1, 1);
 
         for (let i = 0; i < steps; i++) {
-          const wp = this.barbarianWaypoint(i, steps);
+          const wp = this.layout.barbarianWaypoint(i, steps);
           // Place beacon buoy 0.52m starboard of the flagship keel line for 0-clipping sea-lane framing
           const latX = Math.sin(wp.yaw) * 0.52;
           const latZ = Math.cos(wp.yaw) * 0.52;
@@ -3467,11 +3155,11 @@ export class BoardRenderer {
             }
           }
         }
-        this.commit(this.glbRaidBuoysStatic, nStatic);
-        if (this.glbRaidBuoysGlow) this.commit(this.glbRaidBuoysGlow, nGlow);
+        commit(this.glbRaidBuoysStatic, nStatic);
+        if (this.glbRaidBuoysGlow) commit(this.glbRaidBuoysGlow, nGlow);
       } else {
-        if (this.glbRaidBuoysStatic.count > 0) this.commit(this.glbRaidBuoysStatic, 0);
-        if (this.glbRaidBuoysGlow && this.glbRaidBuoysGlow.count > 0) this.commit(this.glbRaidBuoysGlow, 0);
+        if (this.glbRaidBuoysStatic.count > 0) commit(this.glbRaidBuoysStatic, 0);
+        if (this.glbRaidBuoysGlow && this.glbRaidBuoysGlow.count > 0) commit(this.glbRaidBuoysGlow, 0);
       }
     }
 
@@ -3540,14 +3228,14 @@ export class BoardRenderer {
           s.set(kb, kb, kb);
           p.set(piece.x, pieceBaseY, piece.z);
           const trackHex = METROPOLIS_COLORS[metroTrack] ?? 0xffca3a;
-          this.setBatchAt(this.glbMetropolises, nmGlb, m.compose(p, q, s), color, ownerHex, trackHex);
+          setBatchAt(this.glbMetropolises, nmGlb, m.compose(p, q, s), color, ownerHex, trackHex);
           if (this.glbMetroCrowns) {
             const bobY = ecoActive ? Math.sin(now * 0.0024 + vtx) * 0.014 : 0;
             piv.set(crownPivot[0] * kb, (crownPivot[1] + bobY) * kb, crownPivot[2] * kb).applyQuaternion(q);
             const spinYaw = yaw + (this._ecoMotion ? now * 0.00085 + vtx * 0.5 : vtx * 0.5);
             qSub.setFromAxisAngle(up, spinYaw);
             p.set(piece.x + piv.x, pieceBaseY + piv.y, piece.z + piv.z);
-            this.setBatchAt(this.glbMetroCrowns, nmGlb, m.compose(p, qSub, s), color, undefined, trackHex);
+            setBatchAt(this.glbMetroCrowns, nmGlb, m.compose(p, qSub, s), color, undefined, trackHex);
           }
           nmGlb++;
         } else if (this.glbCities) {
@@ -3556,7 +3244,7 @@ export class BoardRenderer {
           const cs = kb * 1.06;
           s.set(cs, cs, cs);
           p.set(piece.x, pieceBaseY, piece.z);
-          this.setBatchAt(this.glbCities, nc, m.compose(p, q, s), color, ownerHex);
+          setBatchAt(this.glbCities, nc, m.compose(p, q, s), color, ownerHex);
           if (this.glbCityFlags) {
             piv.set(flagPivot[0] * cs, flagPivot[1] * cs, flagPivot[2] * cs).applyQuaternion(q);
             const waveYaw = ecoActive ? Math.sin(now * 0.0046 + vtx * 1.7) * 0.19 : 0;
@@ -3564,7 +3252,7 @@ export class BoardRenderer {
             euler.set(0, yaw + waveYaw, waveRoll);
             qSub.setFromEuler(euler);
             p.set(piece.x + piv.x, pieceBaseY + piv.y, piece.z + piv.z);
-            this.setBatchAt(this.glbCityFlags, nc, m.compose(p, qSub, s), color, ownerHex);
+            setBatchAt(this.glbCityFlags, nc, m.compose(p, qSub, s), color, ownerHex);
           }
           emitChimneySmoke(piece.x, pieceBaseY, piece.z, q, cs, -0.005, 0.492, -0.075, vtx + 11);
           nc++;
@@ -3579,7 +3267,7 @@ export class BoardRenderer {
         const ss = kb * 1.1;
         s.set(ss, ss, ss);
         p.set(piece.x, pieceBaseY, piece.z);
-        this.setBatchAt(this.glbSettlements, ns++, m.compose(p, q, s), color, ownerHex);
+        setBatchAt(this.glbSettlements, ns++, m.compose(p, q, s), color, ownerHex);
         emitChimneySmoke(piece.x, pieceBaseY, piece.z, q, ss, -0.121, 0.392, -0.026, vtx + 3);
       } else {
         emitVertexPlinth(piece.x, piece.z, dropY, kb * 0.96, ownerHex);
@@ -3587,15 +3275,15 @@ export class BoardRenderer {
       }
     }
 
-    if (this.glbSettlements) this.commitBatch(this.glbSettlements, ns);
-    else this.commit(this.settlements, ns);
+    if (this.glbSettlements) commitBatch(this.glbSettlements, ns);
+    else commit(this.settlements, ns);
     if (this.glbCities) {
-      this.commitBatch(this.glbCities, nc);
-      this.commitBatch(this.glbCityFlags, nc);
+      commitBatch(this.glbCities, nc);
+      commitBatch(this.glbCityFlags, nc);
     } else {
-      this.commit(this.cities, nc);
+      commit(this.cities, nc);
     }
-    this.commit(this.smokePuffs, nSmoke);
+    commit(this.smokePuffs, nSmoke);
 
     let nk = 0;
     let nb = 0;
@@ -3616,7 +3304,7 @@ export class BoardRenderer {
       p.set(k.x, TOP + 0.02 + dropY, k.z);
       m.compose(p, q, s);
       if (this.glbKnights) {
-        this.setBatchAt(this.glbKnights, nk++, m, color, ownerHex);
+        setBatchAt(this.glbKnights, nk++, m, color, ownerHex);
       } else {
         this.knights.setMatrixAt(nk, m);
         this.knights.setColorAt(nk, color.setHex(ownerHex));
@@ -3627,7 +3315,7 @@ export class BoardRenderer {
           q.setFromAxisAngle(up, k.angle);
           s.set(sc, sc, sc);
           p.set(k.x, TOP + dropY, k.z);
-          this.setBatchAt(this.glbKnightBanners, nb, m.compose(p, q, s), color, ownerHex);
+          setBatchAt(this.glbKnightBanners, nb, m.compose(p, q, s), color, ownerHex);
           if (this.glbKnightBannerFlags) {
             piv.set(kbFlagPivot[0] * sc, kbFlagPivot[1] * sc, kbFlagPivot[2] * sc).applyQuaternion(q);
             const waveYaw = ecoActive ? Math.sin(now * 0.0047 + vtx * 1.5) * 0.19 : 0;
@@ -3635,7 +3323,7 @@ export class BoardRenderer {
             euler.set(0, k.angle + waveYaw, waveRoll);
             qSub.setFromEuler(euler);
             p.set(k.x + piv.x, TOP + dropY + piv.y, k.z + piv.z);
-            this.setBatchAt(this.glbKnightBannerFlags, nb, m.compose(p, qSub, s), color, ownerHex);
+            setBatchAt(this.glbKnightBannerFlags, nb, m.compose(p, qSub, s), color, ownerHex);
           }
           if (this.glbKnightCrowns) {
             const bobY = ecoActive ? Math.sin(now * 0.0028 + vtx) * 0.013 : 0;
@@ -3643,7 +3331,7 @@ export class BoardRenderer {
             const spinYaw = k.angle + (this._ecoMotion ? now * 0.0011 + vtx * 0.6 : vtx * 0.6);
             qSub.setFromAxisAngle(up, spinYaw);
             p.set(k.x + piv.x, TOP + dropY + piv.y, k.z + piv.z);
-            this.setBatchAt(this.glbKnightCrowns, nb, m.compose(p, qSub, s), color);
+            setBatchAt(this.glbKnightCrowns, nb, m.compose(p, qSub, s), color);
           }
           nb++;
         } else {
@@ -3654,17 +3342,17 @@ export class BoardRenderer {
         }
       }
     }
-    if (this.glbKnights) this.commitBatch(this.glbKnights, nk);
-    else this.commit(this.knights, nk);
+    if (this.glbKnights) commitBatch(this.glbKnights, nk);
+    else commit(this.knights, nk);
     if (this.glbKnightBanners) {
-      this.commitBatch(this.glbKnightBanners, nb);
-      this.commitBatch(this.glbKnightBannerFlags, nb);
-      this.commitBatch(this.glbKnightCrowns, nb);
+      commitBatch(this.glbKnightBanners, nb);
+      commitBatch(this.glbKnightBannerFlags, nb);
+      commitBatch(this.glbKnightCrowns, nb);
     } else {
-      this.commit(this.knightBanners, nb);
+      commit(this.knightBanners, nb);
     }
-    this.commit(this.vertexPlinthRims, nVtxPlinth);
-    this.commit(this.vertexPlinthFills, nVtxPlinth);
+    commit(this.vertexPlinthRims, nVtxPlinth);
+    commit(this.vertexPlinthFills, nVtxPlinth);
 
     if (this.glbMetropolises) {
       // Also render any standalone metropolis entry whose vertex was not in buildingPieces
@@ -3675,16 +3363,16 @@ export class BoardRenderer {
         s.set(1, 1, 1);
         p.set(metro.x, TOP, metro.z);
         const trackHex = METROPOLIS_COLORS[metro.track] ?? 0xffca3a;
-        this.setBatchAt(this.glbMetropolises, nmGlb, m.compose(p, q, s), color, trackHex, trackHex);
+        setBatchAt(this.glbMetropolises, nmGlb, m.compose(p, q, s), color, trackHex, trackHex);
         if (this.glbMetroCrowns) {
           piv.set(crownPivot[0], crownPivot[1], crownPivot[2]).applyQuaternion(q);
           p.set(metro.x + piv.x, TOP + piv.y, metro.z + piv.z);
-          this.setBatchAt(this.glbMetroCrowns, nmGlb, m.compose(p, q, s), color, undefined, trackHex);
+          setBatchAt(this.glbMetroCrowns, nmGlb, m.compose(p, q, s), color, undefined, trackHex);
         }
         nmGlb++;
       }
-      this.commitBatch(this.glbMetropolises, nmGlb);
-      this.commitBatch(this.glbMetroCrowns, nmGlb);
+      commitBatch(this.glbMetropolises, nmGlb);
+      commitBatch(this.glbMetroCrowns, nmGlb);
     } else {
       let nm = 0;
       for (const metro of this.metropolisPieces) {
@@ -3695,7 +3383,7 @@ export class BoardRenderer {
         this.metropolises.setColorAt(nm, color.setHex(METROPOLIS_COLORS[metro.track] ?? 0xffca3a));
         nm++;
       }
-      this.commit(this.metropolises, nm);
+      commit(this.metropolises, nm);
     }
 
     if (!this._colorblind) {
@@ -3869,16 +3557,16 @@ export class BoardRenderer {
         qSub.setFromEuler(euler);
         s.set(bScale, bScale, bScale);
         p.set(bx, by, bz);
-        this.setBatchAt(batch, counts[rb.resource]++, m.compose(p, qSub, s), color);
+        setBatchAt(batch, counts[rb.resource]++, m.compose(p, qSub, s), color);
       }
       this.activeResourceBursts = kept;
       for (let r = 0; r < 5; r++) {
-        this.commitBatch(this.glbResourceBundles[r], counts[r]);
+        commitBatch(this.glbResourceBundles[r], counts[r]);
       }
     } else {
       for (let r = 0; r < 5; r++) {
         if (this.glbResourceBundles[r]?.static?.count) {
-          this.commitBatch(this.glbResourceBundles[r], 0);
+          commitBatch(this.glbResourceBundles[r], 0);
         }
       }
     }
@@ -3899,8 +3587,8 @@ export class BoardRenderer {
 
   private updateWorkshopOverlays() {
     const ws = this.workshopState;
-    if (!ws || !ws.enabled || !this.tileXZ.length) {
-      if (this.workshopOverlays.count > 0) this.commit(this.workshopOverlays, 0);
+    if (!ws || !ws.enabled || !this.layout.tileXZ.length) {
+      if (this.workshopOverlays.count > 0) commit(this.workshopOverlays, 0);
       return;
     }
 
@@ -3917,10 +3605,10 @@ export class BoardRenderer {
     const drawn = new Set<number>();
 
     const emitRing = (tile: number, hexColor: number, scale: number, yOff: number) => {
-      if (tile < 0 || tile >= this.tileXZ.length || count >= MAX_SPOTS || drawn.has(tile)) return;
+      if (tile < 0 || tile >= this.layout.tileXZ.length || count >= MAX_SPOTS || drawn.has(tile)) return;
       drawn.add(tile);
-      const [tx, tz] = this.tileXZ[tile];
-      const terrainCode = this.lastBoardData?.terrain[tile];
+      const [tx, tz] = this.layout.tileXZ[tile];
+      const terrainCode = this.layout.data?.terrain[tile];
       const baseTop =
         terrainCode === SEA_TERRAIN || terrainCode === FOG_TERRAIN ? WATER + 0.025 : TOP + yOff;
       s.set(scale, 1, scale);
@@ -3941,7 +3629,7 @@ export class BoardRenderer {
       emitRing(hovered, 0x67e8f9, 1.02, 0.024);
     }
     if (this.hoveredHarbor >= 0 && count < MAX_SPOTS) {
-      const dock = this.harborDockXZ[this.hoveredHarbor];
+      const dock = this.layout.harborDockXZ[this.hoveredHarbor];
       if (dock) {
         s.set(0.56, 1, 0.56);
         this.workshopOverlays.setMatrixAt(count, m.compose(p.set(dock[0], WATER + 0.032, dock[1]), q, s));
@@ -3950,12 +3638,12 @@ export class BoardRenderer {
       }
     }
 
-    this.commit(this.workshopOverlays, count);
+    commit(this.workshopOverlays, count);
   }
 
   /** Assembles `Prop_BoardFrame` (`Frame_Straight`, `Frame_Joint`, `Frame_Compass`, `Frame_CompassNeedle`) around the 1-hex moat perimeter. */
   private addBoardFrame() {
-    if (!this.frameEdges.length) return;
+    if (!this.layout.frameEdges.length) return;
     const frameModel = this.tileModels?.boardFrame;
 
     const m = new THREE.Matrix4();
@@ -3973,21 +3661,21 @@ export class BoardRenderer {
       const capGeo = new THREE.CylinderGeometry(0.095, 0.11, 0.035, 8);
       const woodMat = std(0x9c6d42, { roughness: 0.46, metalness: 0.08 });
       const brassMat = std(0xdca84a, { roughness: 0.28, metalness: 0.82 });
-      const beams = this.instanced(beamGeo, woodMat, this.frameEdges.length);
-      const posts = this.instanced(postGeo, woodMat, this.frameJoints.length);
-      const caps = this.instanced(capGeo, brassMat, this.frameJoints.length);
-      this.frameEdges.forEach((fe, idx) => {
+      const beams = instanced(beamGeo, woodMat, this.layout.frameEdges.length);
+      const posts = instanced(postGeo, woodMat, this.layout.frameJoints.length);
+      const caps = instanced(capGeo, brassMat, this.layout.frameJoints.length);
+      this.layout.frameEdges.forEach((fe, idx) => {
         q.setFromAxisAngle(up, fe.yaw);
         beams.setMatrixAt(idx, m.compose(p.set(fe.mx + fe.nx * 0.08, -0.102, fe.mz + fe.nz * 0.08), q, s));
       });
-      this.frameJoints.forEach((jv, idx) => {
+      this.layout.frameJoints.forEach((jv, idx) => {
         q.setFromAxisAngle(up, jv.yaw);
         posts.setMatrixAt(idx, m.compose(p.set(jv.x + jv.nx * 0.06, -0.092, jv.z + jv.nz * 0.06), q, s));
         caps.setMatrixAt(idx, m.compose(p.set(jv.x + jv.nx * 0.06, -0.022, jv.z + jv.nz * 0.06), q, s));
       });
-      this.commit(beams, this.frameEdges.length);
-      this.commit(posts, this.frameJoints.length);
-      this.commit(caps, this.frameJoints.length);
+      commit(beams, this.layout.frameEdges.length);
+      commit(posts, this.layout.frameJoints.length);
+      commit(caps, this.layout.frameJoints.length);
       this.board.add(beams, posts, caps);
       this.disposables.push(beamGeo, postGeo, capGeo, woodMat, brassMat, beams, posts, caps);
       return;
@@ -3998,20 +3686,21 @@ export class BoardRenderer {
     const frameY = minY >= -0.005 ? -0.085 - minY : WATER;
 
     if (frameModel.straight.static || frameModel.straight.glow || frameModel.straight.veil) {
-      const straightBatch = this.createLayeredBatch(
+      const straightBatch = createLayeredBatch(
+        this.materials,
         frameModel.straight,
-        this.frameEdges.length,
+        this.layout.frameEdges.length,
         this.board,
         this.disposables,
       );
-      this.frameEdges.forEach((fe, idx) => {
+      this.layout.frameEdges.forEach((fe, idx) => {
         q.setFromAxisAngle(up, fe.yaw);
-        this.setBatchAt(straightBatch, idx, m.compose(p.set(fe.mx, frameY, fe.mz), q, s), color);
+        setBatchAt(straightBatch, idx, m.compose(p.set(fe.mx, frameY, fe.mz), q, s), color);
       });
-      this.commitBatch(straightBatch, this.frameEdges.length);
+      commitBatch(straightBatch, this.layout.frameEdges.length);
     }
 
-    const compassSet = new Set(this.frameCompassIndices);
+    const compassSet = new Set(this.layout.frameCompassIndices);
     const compassBbox = frameModel.compass.static?.boundingBox ?? null;
     const jointBbox = frameModel.joint.static?.boundingBox ?? null;
     // Keep `Frame_Joint` under `Frame_Compass` only when compass is a top-mounted bezel rather than a full corner block
@@ -4021,10 +3710,11 @@ export class BoardRenderer {
 
     if (frameModel.joint.static || frameModel.joint.glow || frameModel.joint.coolglow) {
       const jointVertices = keepJointUnderCompass
-        ? this.frameJoints
-        : this.frameJoints.filter((_, idx) => !compassSet.has(idx));
+        ? this.layout.frameJoints
+        : this.layout.frameJoints.filter((_, idx) => !compassSet.has(idx));
       if (jointVertices.length) {
-        const jointBatch = this.createLayeredBatch(
+        const jointBatch = createLayeredBatch(
+          this.materials,
           frameModel.joint,
           jointVertices.length,
           this.board,
@@ -4032,34 +3722,36 @@ export class BoardRenderer {
         );
         jointVertices.forEach((jv, idx) => {
           q.setFromAxisAngle(up, jv.yaw);
-          this.setBatchAt(jointBatch, idx, m.compose(p.set(jv.x, frameY, jv.z), q, s), color);
+          setBatchAt(jointBatch, idx, m.compose(p.set(jv.x, frameY, jv.z), q, s), color);
         });
-        this.commitBatch(jointBatch, jointVertices.length);
+        commitBatch(jointBatch, jointVertices.length);
       }
     }
 
-    if ((frameModel.compass.static || frameModel.compass.glow) && this.frameCompassIndices.length) {
-      const compassBatch = this.createLayeredBatch(
+    if ((frameModel.compass.static || frameModel.compass.glow) && this.layout.frameCompassIndices.length) {
+      const compassBatch = createLayeredBatch(
+        this.materials,
         frameModel.compass,
-        this.frameCompassIndices.length,
+        this.layout.frameCompassIndices.length,
         this.board,
         this.disposables,
       );
       const hasNeedle = Boolean(frameModel.needle.static || frameModel.needle.glow);
       if (hasNeedle) {
-        this.compassNeedles = this.createLayeredBatch(
+        this.compassNeedles = createLayeredBatch(
+          this.materials,
           frameModel.needle,
-          this.frameCompassIndices.length,
+          this.layout.frameCompassIndices.length,
           this.board,
           this.disposables,
         );
       }
 
-      this.frameCompassIndices.forEach((vIdx, idx) => {
-        const cv = this.frameJoints[vIdx];
+      this.layout.frameCompassIndices.forEach((vIdx, idx) => {
+        const cv = this.layout.frameJoints[vIdx];
         if (!cv) return;
         q.identity();
-        this.setBatchAt(compassBatch, idx, m.compose(p.set(cv.x, frameY, cv.z), q, s), color);
+        setBatchAt(compassBatch, idx, m.compose(p.set(cv.x, frameY, cv.z), q, s), color);
 
         if (this.compassNeedles) {
           vTmp.set(frameModel.needleOffset[0], frameModel.needleOffset[1], frameModel.needleOffset[2]);
@@ -4067,12 +3759,12 @@ export class BoardRenderer {
           const ny = frameY + vTmp.y;
           const nz = cv.z + vTmp.z;
           this.compassNeedleSpots.push({ x: nx, y: ny, z: nz, phase: idx * 1.65 + 0.4 });
-          this.setBatchAt(this.compassNeedles, idx, m.compose(p.set(nx, ny, nz), q, s), color);
+          setBatchAt(this.compassNeedles, idx, m.compose(p.set(nx, ny, nz), q, s), color);
         }
       });
-      this.commitBatch(compassBatch, this.frameCompassIndices.length);
+      commitBatch(compassBatch, this.layout.frameCompassIndices.length);
       if (this.compassNeedles) {
-        this.commitBatch(this.compassNeedles, this.compassNeedleSpots.length);
+        commitBatch(this.compassNeedles, this.compassNeedleSpots.length);
       }
     }
   }
@@ -4092,15 +3784,15 @@ export class BoardRenderer {
       const hover = id === this.hovered;
       const k = hover ? 1.35 : 1;
       if (h.kind === 'vertex') {
-        const [x, z] = this.vertexXZ[id];
+        const [x, z] = this.layout.vertexXZ[id];
         p.set(x, TOP + 0.03, z);
         q.identity();
       } else if (h.kind === 'edge') {
-        const { x, z, angle } = this.edgeXZ[id];
+        const { x, z, angle } = this.layout.edgeXZ[id];
         p.set(x, TOP + 0.03, z);
         q.setFromAxisAngle(up, angle);
       } else {
-        const [x, z] = this.tileXZ[id];
+        const [x, z] = this.layout.tileXZ[id];
         p.set(x, TOP + 0.02, z);
         q.identity();
       }
@@ -4108,28 +3800,7 @@ export class BoardRenderer {
       mesh.setMatrixAt(i, m.compose(p, q, s));
       mesh.setColorAt(i, color.setHex(hover ? ACCENT : 0xffffff));
     });
-    this.commit(mesh, h.ids.length);
-  }
-
-  /**
-   * `colored` allocates per-instance colors up front: the WebGPU renderer
-   * builds the material program on first use, so the attribute has to exist
-   * before the first frame for colors set later to show up.
-   */
-  private instanced(geometry: THREE.BufferGeometry, material: THREE.Material, capacity: number, colored = false) {
-    const mesh = new THREE.InstancedMesh(geometry, material, capacity);
-    if (colored) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 3).fill(1), 3);
-    mesh.count = 0;
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.frustumCulled = false;
-    return mesh;
-  }
-
-  private commit(mesh: THREE.InstancedMesh, count: number) {
-    mesh.count = count;
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    commit(mesh, h.ids.length);
   }
 
   private addDecorations(terrain: number[], spiceSet?: Set<number>) {
@@ -4145,12 +3816,12 @@ export class BoardRenderer {
       const tilesOfType = [...terrain.keys()].filter((i) => terrain[i] === numCode && !hasSculptedTile);
       const capacity = tilesOfType.length * deco.count;
       if (capacity === 0) continue;
-      const mesh = this.instanced(deco.geometry, deco.material, capacity);
-      const cap = deco.cap && this.instanced(deco.cap.geometry, deco.cap.material, capacity);
+      const mesh = instanced(deco.geometry, deco.material, capacity);
+      const cap = deco.cap && instanced(deco.cap.geometry, deco.cap.material, capacity);
       let n = 0;
       for (const t of tilesOfType) {
         const rand = prng(t * 7919 + Number(code) * 104729);
-        const [cx, cz] = this.tileXZ[t];
+        const [cx, cz] = this.layout.tileXZ[t];
         const offset = rand() * Math.PI * 2;
         const [rLo, rHi] = deco.radius ?? [0.42, 0.64];
         const baseY = deco.y ?? TOP;
@@ -4170,11 +3841,11 @@ export class BoardRenderer {
           n++;
         }
       }
-      this.commit(mesh, n);
+      commit(mesh, n);
       this.board.add(mesh);
       this.disposables.push(mesh);
       if (cap) {
-        this.commit(cap, n);
+        commit(cap, n);
         this.board.add(cap);
         this.disposables.push(cap);
       }
@@ -4194,8 +3865,8 @@ export class BoardRenderer {
 
   /** Renders the Caravans mode Golden River (winding turquoise ribbon + golden shimmer banks) & Desert oasis. */
   private addGoldenRiver(riverEdges: number[], terrain: number[]) {
-    const valid = riverEdges.filter((e) => e >= 0 && e < this.edgeXZ.length);
-    if (!valid.length || !this.topology) return;
+    const valid = riverEdges.filter((e) => e >= 0 && e < this.layout.edgeXZ.length);
+    if (!valid.length || !this.layout.topology) return;
 
     const bankMaterial = std(0xf2c64d, {
       metalness: 0.42,
@@ -4208,13 +3879,13 @@ export class BoardRenderer {
       emissive: 0x0b5260,
     });
 
-    const banks = this.instanced(riverBankGeometry, bankMaterial, valid.length);
-    const ribbons = this.instanced(riverRibbonGeometry, waterMaterial, valid.length);
+    const banks = instanced(riverBankGeometry, bankMaterial, valid.length);
+    const ribbons = instanced(riverRibbonGeometry, waterMaterial, valid.length);
     banks.castShadow = false;
     ribbons.castShadow = false;
 
     const vertexSet = new Set<number>();
-    const ev = this.topology.edgeVertices;
+    const ev = this.layout.topology.edgeVertices;
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const s = new THREE.Vector3(1, 1, 1);
@@ -4222,7 +3893,7 @@ export class BoardRenderer {
     const up = new THREE.Vector3(0, 1, 0);
 
     valid.forEach((e, i) => {
-      const spot = this.edgeXZ[e];
+      const spot = this.layout.edgeXZ[e];
       q.setFromAxisAngle(up, spot.angle);
       banks.setMatrixAt(i, m.compose(p.set(spot.x, TOP - 0.004, spot.z), q, s));
       ribbons.setMatrixAt(i, m.compose(p.set(spot.x, TOP + 0.012, spot.z), q, s));
@@ -4232,24 +3903,24 @@ export class BoardRenderer {
       }
     });
 
-    this.commit(banks, valid.length);
-    this.commit(ribbons, valid.length);
+    commit(banks, valid.length);
+    commit(ribbons, valid.length);
     this.board.add(banks, ribbons);
     this.disposables.push(bankMaterial, waterMaterial, banks, ribbons);
 
-    const bendVertices = [...vertexSet].filter((v) => v >= 0 && v < this.vertexXZ.length);
+    const bendVertices = [...vertexSet].filter((v) => v >= 0 && v < this.layout.vertexXZ.length);
     if (bendVertices.length) {
-      const bendBanks = this.instanced(riverBendBankGeometry, bankMaterial, bendVertices.length);
-      const bendWaters = this.instanced(riverBendWaterGeometry, waterMaterial, bendVertices.length);
+      const bendBanks = instanced(riverBendBankGeometry, bankMaterial, bendVertices.length);
+      const bendWaters = instanced(riverBendWaterGeometry, waterMaterial, bendVertices.length);
       bendBanks.castShadow = false;
       bendWaters.castShadow = false;
       bendVertices.forEach((v, i) => {
-        const [vx, vz] = this.vertexXZ[v];
+        const [vx, vz] = this.layout.vertexXZ[v];
         bendBanks.setMatrixAt(i, m.makeTranslation(vx, TOP - 0.004, vz));
         bendWaters.setMatrixAt(i, m.makeTranslation(vx, TOP + 0.012, vz));
       });
-      this.commit(bendBanks, bendVertices.length);
-      this.commit(bendWaters, bendVertices.length);
+      commit(bendBanks, bendVertices.length);
+      commit(bendWaters, bendVertices.length);
       this.board.add(bendBanks, bendWaters);
       this.disposables.push(bendBanks, bendWaters);
     }
@@ -4260,18 +3931,18 @@ export class BoardRenderer {
     if (deserts.length) {
       const trunkMat = std(0x7a4e2b, { roughness: 0.82 });
       const crownMat = std(0x2a8a46, { roughness: 0.68 });
-      const oasisBanks = this.instanced(oasisBankGeometry, bankMaterial, deserts.length);
-      const oasisPools = this.instanced(oasisPoolGeometry, waterMaterial, deserts.length);
+      const oasisBanks = instanced(oasisBankGeometry, bankMaterial, deserts.length);
+      const oasisPools = instanced(oasisPoolGeometry, waterMaterial, deserts.length);
       const palmsPerTile = 3;
-      const trunks = this.instanced(oasisTrunkGeometry, trunkMat, deserts.length * palmsPerTile);
-      const crowns = this.instanced(oasisCrownGeometry, crownMat, deserts.length * palmsPerTile);
+      const trunks = instanced(oasisTrunkGeometry, trunkMat, deserts.length * palmsPerTile);
+      const crowns = instanced(oasisCrownGeometry, crownMat, deserts.length * palmsPerTile);
       oasisBanks.castShadow = false;
       oasisPools.castShadow = false;
 
       const palmAngles = [2.15, 3.55, -1.35];
       let nPalms = 0;
       deserts.forEach((t, i) => {
-        const [cx, cz] = this.tileXZ[t];
+        const [cx, cz] = this.layout.tileXZ[t];
         const ox = cx - 0.04;
         const oz = cz - 0.02;
         oasisBanks.setMatrixAt(i, m.makeTranslation(ox, TOP + 0.004, oz));
@@ -4291,10 +3962,10 @@ export class BoardRenderer {
         });
       });
 
-      this.commit(oasisBanks, deserts.length);
-      this.commit(oasisPools, deserts.length);
-      this.commit(trunks, nPalms);
-      this.commit(crowns, nPalms);
+      commit(oasisBanks, deserts.length);
+      commit(oasisPools, deserts.length);
+      commit(trunks, nPalms);
+      commit(crowns, nPalms);
       this.board.add(oasisBanks, oasisPools, trunks, crowns);
       this.disposables.push(trunkMat, crownMat, oasisBanks, oasisPools, trunks, crowns);
     }
@@ -4309,7 +3980,7 @@ export class BoardRenderer {
       const highSpots: [number, number][] = [];
       numbers.forEach((n, i) => {
         if (n === 0) return;
-        const [x, z] = this.tileXZ[i];
+        const [x, z] = this.layout.tileXZ[i];
         if (n === 6 || n === 8) highSpots.push([x, z]);
         else stdSpots.push([x, z]);
       });
@@ -4322,34 +3993,36 @@ export class BoardRenderer {
       const color = new THREE.Color();
 
       if (stdSpots.length && (tokenModels.std.static || tokenModels.std.glow)) {
-        const stdBatch = this.createLayeredBatch(
+        const stdBatch = createLayeredBatch(
+          this.materials,
           tokenModels.std,
           stdSpots.length,
           this.board,
           this.disposables,
         );
         stdSpots.forEach(([x, z], idx) => {
-          this.setBatchAt(stdBatch, idx, m.compose(p.set(x, TOP, z), q, s), color);
+          setBatchAt(stdBatch, idx, m.compose(p.set(x, TOP, z), q, s), color);
         });
-        this.commitBatch(stdBatch, stdSpots.length);
+        commitBatch(stdBatch, stdSpots.length);
       }
 
       if (highSpots.length && (tokenModels.high.static || tokenModels.high.glow)) {
-        const highBatch = this.createLayeredBatch(
+        const highBatch = createLayeredBatch(
+          this.materials,
           tokenModels.high,
           highSpots.length,
           this.board,
           this.disposables,
         );
         highSpots.forEach(([x, z], idx) => {
-          this.setBatchAt(highBatch, idx, m.compose(p.set(x, TOP, z), q, s), color);
+          setBatchAt(highBatch, idx, m.compose(p.set(x, TOP, z), q, s), color);
         });
-        this.commitBatch(highBatch, highSpots.length);
+        commitBatch(highBatch, highSpots.length);
       }
 
       numbers.forEach((n, i) => {
         if (n === 0) return;
-        const [x, z] = this.tileXZ[i];
+        const [x, z] = this.layout.tileXZ[i];
         const tCode = this._colorblind ? terrain[i] : undefined;
         const key = tCode === undefined ? String(n) : `cb:${n}:${tCode}`;
         let tex = this.numberTextures.get(key);
@@ -4373,7 +4046,7 @@ export class BoardRenderer {
     this.disposables.push(discMaterial);
     numbers.forEach((n, i) => {
       if (n === 0) return;
-      const [x, z] = this.tileXZ[i];
+      const [x, z] = this.layout.tileXZ[i];
       const disc = new THREE.Mesh(tokenGeometry, discMaterial);
       disc.position.set(x, TOP + 0.025, z);
       disc.castShadow = true;
@@ -4389,41 +4062,23 @@ export class BoardRenderer {
     });
   }
 
-  /** Sea approach waypoint from the northwest horizon (`pos = 0`) to right outside the moat frame (`pos = steps - 1`). */
-  private barbarianWaypoint(pos: number, steps: number): { x: number; z: number; yaw: number } {
-    const u = Math.min(1, Math.max(0, pos) / Math.max(1, steps - 1));
-    const dirNear = [-0.84, -0.5426] as const;
-    const dirFar = [-0.8, -0.6] as const;
-    const coastProj = this.tileXZ.reduce((mx, [tx, tz]) => Math.max(mx, tx * dirNear[0] + tz * dirNear[1]), 2.8);
-    const frameProj = this.frameOuterProjection(dirNear[0], dirNear[1]);
-    const nearDist = Math.max(coastProj + 2.15, frameProj > 0 ? frameProj + 0.84 : 0);
-    const farDist = nearDist + 2.85;
-    const farX = dirFar[0] * farDist;
-    const farZ = dirFar[1] * farDist;
-    const nearX = dirNear[0] * nearDist;
-    const nearZ = dirNear[1] * nearDist;
-    const x = farX + (nearX - farX) * u;
-    const z = farZ + (nearZ - farZ) * u;
-    return { x, z, yaw: -Math.atan2(-z, -x) };
-  }
-
   private addHarbors(harbors: number[]) {
-    if (!harbors.length || !this.topology) return;
+    if (!harbors.length || !this.layout.topology) return;
     const m = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const s = new THREE.Vector3();
     const p = new THREE.Vector3();
     const up = new THREE.Vector3(0, 1, 0);
     const color = new THREE.Color();
-    const topology = this.topology;
+    const topology = this.layout.topology;
     const ev = topology.edgeVertices;
 
     const harborModel = this.tileModels?.harbor;
     if (harborModel?.static) {
-      const batch = this.createLayeredBatch(harborModel, harbors.length, this.board, this.disposables);
+      const batch = createLayeredBatch(this.materials, harborModel, harbors.length, this.board, this.disposables);
       const banners =
         harborModel.flagStatic &&
-        this.instanced(harborModel.flagStatic, this.glbStaticMaterial, harbors.length);
+        instanced(harborModel.flagStatic, this.materials.static, harbors.length);
       const harborBannerSpots: HarborBannerSpot[] = [];
       if (banners) {
         this.board.add(banners);
@@ -4432,10 +4087,10 @@ export class BoardRenderer {
       }
       const beaconStatic =
         harborModel.beaconStatic &&
-        this.instanced(harborModel.beaconStatic, this.glbStaticMaterial, harbors.length);
+        instanced(harborModel.beaconStatic, this.materials.static, harbors.length);
       const beaconGlow =
         harborModel.beaconGlow &&
-        this.instanced(harborModel.beaconGlow, this.glbGlowMaterial, harbors.length);
+        instanced(harborModel.beaconGlow, this.materials.glow, harbors.length);
       const harborBeaconSpots: RotorSpot[] = [];
       if (beaconStatic) {
         this.board.add(beaconStatic);
@@ -4450,7 +4105,7 @@ export class BoardRenderer {
       }
       const skiffs =
         harborModel.skiffStatic &&
-        this.instanced(harborModel.skiffStatic, this.glbStaticMaterial, harbors.length);
+        instanced(harborModel.skiffStatic, this.materials.static, harbors.length);
       if (skiffs) {
         this.board.add(skiffs);
         this.disposables.push(skiffs);
@@ -4458,7 +4113,7 @@ export class BoardRenderer {
       }
 
       const signPostMat = std(0xc5933c, { roughness: 0.28, metalness: 0.82 });
-      const signPosts = this.instanced(harborSignPostGeometry, signPostMat, Math.max(1, harbors.length));
+      const signPosts = instanced(harborSignPostGeometry, signPostMat, Math.max(1, harbors.length));
       this.board.add(signPosts);
       this.disposables.push(signPostMat, signPosts);
 
@@ -4470,20 +4125,20 @@ export class BoardRenderer {
         if (slot >= topology.harborEdges.length) return;
         const e = topology.harborEdges[slot];
         if (2 * e + 1 >= ev.length) return;
-        const [ox, oz] = this.harborOut[slot] ?? [0, 0];
+        const [ox, oz] = this.layout.harborOut[slot] ?? [0, 0];
         if (ox === 0 && oz === 0) return;
-        const a = this.vertexXZ[ev[2 * e]];
-        const b = this.vertexXZ[ev[2 * e + 1]];
+        const a = this.layout.vertexXZ[ev[2 * e]];
+        const b = this.layout.vertexXZ[ev[2 * e + 1]];
         if (!a || !b) return;
         const mx = (a[0] + b[0]) / 2;
         const mz = (a[1] + b[1]) / 2;
         // Twin V-splayed shore walkways span z=+0.452, x=+-0.446 -> dock at +0.46 seaward locks flush onto both hex vertices!
         const dock: [number, number] = [mx + ox * 0.46, mz + oz * 0.46];
-        this.harborDockXZ[slot] = dock;
+        this.layout.harborDockXZ[slot] = dock;
         const dockY = -0.02;
         const yaw = Math.atan2(-ox, -oz);
         q.setFromAxisAngle(up, yaw);
-        this.setBatchAt(batch, nProps, m.compose(p.set(dock[0], dockY, dock[1]), q, s), color);
+        setBatchAt(batch, nProps, m.compose(p.set(dock[0], dockY, dock[1]), q, s), color);
 
         if (banners) {
           piv.set(...harborModel.flagPivot).applyQuaternion(q);
@@ -4548,18 +4203,18 @@ export class BoardRenderer {
         this.board.add(label);
         this.disposables.push(mat);
       });
-      this.commitBatch(batch, nProps);
-      this.commit(signPosts, nProps);
-      if (banners) this.commit(banners, harborBannerSpots.length);
-      if (beaconStatic) this.commit(beaconStatic, harborBeaconSpots.length);
-      if (beaconGlow) this.commit(beaconGlow, harborBeaconSpots.length);
-      if (skiffs) this.commit(skiffs, this.harborSkiffSpots.length);
+      commitBatch(batch, nProps);
+      commit(signPosts, nProps);
+      if (banners) commit(banners, harborBannerSpots.length);
+      if (beaconStatic) commit(beaconStatic, harborBeaconSpots.length);
+      if (beaconGlow) commit(beaconGlow, harborBeaconSpots.length);
+      if (skiffs) commit(skiffs, this.harborSkiffSpots.length);
       return;
     }
 
     const plankMaterial = std(0x8a5a35);
-    const planks = this.instanced(new THREE.BoxGeometry(1, 0.055, 0.11), plankMaterial, Math.max(1, harbors.length * 2));
-    const docks = this.instanced(new THREE.BoxGeometry(0.38, 0.09, 0.38), plankMaterial, Math.max(1, harbors.length));
+    const planks = instanced(new THREE.BoxGeometry(1, 0.055, 0.11), plankMaterial, Math.max(1, harbors.length * 2));
+    const docks = instanced(new THREE.BoxGeometry(0.38, 0.09, 0.38), plankMaterial, Math.max(1, harbors.length));
     this.disposables.push(plankMaterial, planks, docks, planks.geometry, docks.geometry);
 
     let nDocks = 0;
@@ -4568,15 +4223,15 @@ export class BoardRenderer {
       if (slot >= topology.harborEdges.length) return;
       const e = topology.harborEdges[slot];
       if (2 * e + 1 >= ev.length) return;
-      const [ox, oz] = this.harborOut[slot] ?? [0, 0];
+      const [ox, oz] = this.layout.harborOut[slot] ?? [0, 0];
       if (ox === 0 && oz === 0) return;
-      const a = this.vertexXZ[ev[2 * e]];
-      const b = this.vertexXZ[ev[2 * e + 1]];
+      const a = this.layout.vertexXZ[ev[2 * e]];
+      const b = this.layout.vertexXZ[ev[2 * e + 1]];
       if (!a || !b) return;
       const mx = (a[0] + b[0]) / 2;
       const mz = (a[1] + b[1]) / 2;
       const dock: [number, number] = [mx + ox * 0.52, mz + oz * 0.52];
-      this.harborDockXZ[slot] = dock;
+      this.layout.harborDockXZ[slot] = dock;
       docks.setMatrixAt(nDocks++, m.makeTranslation(dock[0], -0.015, dock[1]));
       for (const v of [a, b]) {
         const dx = dock[0] - v[0];
@@ -4594,8 +4249,8 @@ export class BoardRenderer {
       this.board.add(label);
       this.disposables.push(mat);
     });
-    this.commit(planks, nPlanks);
-    this.commit(docks, nDocks);
+    commit(planks, nPlanks);
+    commit(docks, nDocks);
     this.board.add(planks, docks);
   }
 
@@ -4659,12 +4314,12 @@ export class BoardRenderer {
     const goldCap = this.shoalFishSpots.filter((s) => s.isGold).length;
     const silverCap = this.shoalFishSpots.length - goldCap;
     if (shoalModel.fishGold && goldCap > 0) {
-      this.shoalFishGold = this.instanced(shoalModel.fishGold, this.glbStaticMaterial, goldCap);
+      this.shoalFishGold = instanced(shoalModel.fishGold, this.materials.static, goldCap);
       this.board.add(this.shoalFishGold);
       this.disposables.push(this.shoalFishGold);
     }
     if (shoalModel.fishSilver && silverCap > 0) {
-      this.shoalFishSilver = this.instanced(shoalModel.fishSilver, this.glbStaticMaterial, silverCap);
+      this.shoalFishSilver = instanced(shoalModel.fishSilver, this.materials.static, silverCap);
       this.board.add(this.shoalFishSilver);
       this.disposables.push(this.shoalFishSilver);
     }
@@ -4672,7 +4327,7 @@ export class BoardRenderer {
 
   /** Renders 3D coastal fishing shoals (emerald coral vortex, cork lantern buoy, leaping fish & `🐟 N` badge). */
   private addFishingGrounds(fishingGrounds: { edge: number; number: number }[]) {
-    const valid = fishingGrounds.filter((fg) => fg.edge >= 0 && fg.edge < this.edgeXZ.length);
+    const valid = fishingGrounds.filter((fg) => fg.edge >= 0 && fg.edge < this.layout.edgeXZ.length);
     if (!valid.length) return;
 
     const m = new THREE.Matrix4();
@@ -4685,19 +4340,19 @@ export class BoardRenderer {
 
     const shoalModel = this.tileModels?.fishShoal;
     if (shoalModel?.static) {
-      const batch = this.createLayeredBatch(shoalModel, valid.length, this.board, this.disposables);
+      const batch = createLayeredBatch(this.materials, shoalModel, valid.length, this.board, this.disposables);
       const shoalScale = 0.78;
       const baseY = -0.126;
       const harborDocks: [number, number][] = [];
-      const activeHarbors = this.lastBoardData?.harbors ?? [];
-      if (this.topology) {
-        const ev = this.topology.edgeVertices;
+      const activeHarbors = this.layout.data?.harbors ?? [];
+      if (this.layout.topology) {
+        const ev = this.layout.topology.edgeVertices;
         activeHarbors.forEach((_, slot) => {
-          if (slot >= this.topology!.harborEdges.length) return;
-          const e = this.topology!.harborEdges[slot];
-          const [hox, hoz] = this.harborOut[slot] ?? [0, 0];
-          const a = this.vertexXZ[ev[2 * e]];
-          const b = this.vertexXZ[ev[2 * e + 1]];
+          if (slot >= this.layout.topology!.harborEdges.length) return;
+          const e = this.layout.topology!.harborEdges[slot];
+          const [hox, hoz] = this.layout.harborOut[slot] ?? [0, 0];
+          const a = this.layout.vertexXZ[ev[2 * e]];
+          const b = this.layout.vertexXZ[ev[2 * e + 1]];
           if (a && b && (hox !== 0 || hoz !== 0)) {
             harborDocks.push([(a[0] + b[0]) / 2 + hox * 0.46, (a[1] + b[1]) / 2 + hoz * 0.46]);
           }
@@ -4706,9 +4361,9 @@ export class BoardRenderer {
       let nShoals = 0;
 
       for (const fg of valid) {
-        const spot = this.edgeXZ[fg.edge];
+        const spot = this.layout.edgeXZ[fg.edge];
         if (!spot) continue;
-        let [ox, oz] = this.edgeSeaward[fg.edge] ?? [0, 0];
+        let [ox, oz] = this.layout.edgeSeaward[fg.edge] ?? [0, 0];
         if (ox === 0 && oz === 0) {
           const d = Math.hypot(spot.x, spot.z);
           if (d > 1e-6) {
@@ -4734,7 +4389,7 @@ export class BoardRenderer {
         const yaw = spot.angle + fg.edge * 0.71;
         q.setFromAxisAngle(up, yaw);
         s.set(shoalScale, shoalScale, shoalScale);
-        this.setBatchAt(batch, nShoals++, m.compose(p.set(sx, baseY, sz), q, s), color);
+        setBatchAt(batch, nShoals++, m.compose(p.set(sx, baseY, sz), q, s), color);
         this.registerShoalFishAt(sx, baseY, sz, yaw, shoalScale, (fg.edge * 0.23) % 1);
 
         let tex = this.fishingTextures.get(fg.number);
@@ -4747,7 +4402,7 @@ export class BoardRenderer {
         this.disposables.push(badgeMat);
       }
 
-      this.commitBatch(batch, nShoals);
+      commitBatch(batch, nShoals);
       return;
     }
 
@@ -4775,9 +4430,9 @@ export class BoardRenderer {
       emissive: 0x1e384a,
     });
 
-    const pools = this.instanced(shoalPoolGeometry, poolMaterial, valid.length);
-    const ripples = this.instanced(shoalRippleGeometry, rippleMaterial, valid.length);
-    const fishes = this.instanced(leapingFishGeometry, fishMaterial, valid.length * 2);
+    const pools = instanced(shoalPoolGeometry, poolMaterial, valid.length);
+    const ripples = instanced(shoalRippleGeometry, rippleMaterial, valid.length);
+    const fishes = instanced(leapingFishGeometry, fishMaterial, valid.length * 2);
     pools.castShadow = pools.receiveShadow = false;
     ripples.castShadow = ripples.receiveShadow = false;
 
@@ -4786,9 +4441,9 @@ export class BoardRenderer {
     let nFish = 0;
 
     for (const fg of valid) {
-      const spot = this.edgeXZ[fg.edge];
+      const spot = this.layout.edgeXZ[fg.edge];
       if (!spot) continue;
-      let [ox, oz] = this.edgeSeaward[fg.edge] ?? [0, 0];
+      let [ox, oz] = this.layout.edgeSeaward[fg.edge] ?? [0, 0];
       if (ox === 0 && oz === 0) {
         const d = Math.hypot(spot.x, spot.z);
         if (d > 1e-6) {
@@ -4829,16 +4484,16 @@ export class BoardRenderer {
       this.disposables.push(badgeMat);
     }
 
-    this.commit(pools, nShoals);
-    this.commit(ripples, nShoals);
-    this.commit(fishes, nFish);
+    commit(pools, nShoals);
+    commit(ripples, nShoals);
+    commit(fishes, nFish);
     this.board.add(pools, ripples, fishes);
     this.disposables.push(poolMaterial, rippleMaterial, fishMaterial, pools, ripples, fishes);
   }
 
   /** Explorers mode: menacing jagged sea-fortress reef, black bastion tower & `☠ 海盗巢` pennant. */
   private addPirateLairs(pirateLairs: number[]) {
-    const valid = [...new Set(pirateLairs)].filter((t) => t >= 0 && t < this.tileXZ.length);
+    const valid = [...new Set(pirateLairs)].filter((t) => t >= 0 && t < this.layout.tileXZ.length);
     if (!valid.length) return;
 
     const badgeTex = missionBadgeTexture('☠ 海盗巢', {
@@ -4861,10 +4516,10 @@ export class BoardRenderer {
 
     const lairModel = this.tileModels?.pirateLair;
     if (lairModel?.static) {
-      const batch = this.createLayeredBatch(lairModel, valid.length, this.board, this.disposables);
+      const batch = createLayeredBatch(this.materials, lairModel, valid.length, this.board, this.disposables);
       const flags =
         lairModel.flagStatic &&
-        this.instanced(lairModel.flagStatic, this.glbStaticMaterial, valid.length);
+        instanced(lairModel.flagStatic, this.materials.static, valid.length);
       const lairBannerSpots: HarborBannerSpot[] = [];
       if (flags) {
         this.board.add(flags);
@@ -4874,11 +4529,11 @@ export class BoardRenderer {
 
       const baseY = -0.125;
       valid.forEach((t, i) => {
-        const [x, z] = this.tileXZ[t];
+        const [x, z] = this.layout.tileXZ[t];
         const rand = prng(t * 6151 + 911);
         const yaw = (rand() - 0.5) * 0.9;
         q.setFromAxisAngle(up, yaw);
-        this.setBatchAt(batch, i, m.compose(p.set(x, baseY, z), q, s), color);
+        setBatchAt(batch, i, m.compose(p.set(x, baseY, z), q, s), color);
 
         if (flags) {
           piv.set(...lairModel.flagPivot).applyQuaternion(q);
@@ -4899,8 +4554,8 @@ export class BoardRenderer {
         this.board.add(badge);
       });
 
-      this.commitBatch(batch, valid.length);
-      if (flags) this.commit(flags, lairBannerSpots.length);
+      commitBatch(batch, valid.length);
+      if (flags) commit(flags, lairBannerSpots.length);
       this.disposables.push(badgeTex, badgeMat);
       return;
     }
@@ -4939,12 +4594,12 @@ export class BoardRenderer {
     const bastionMat = std(0x14151b, { roughness: 0.68, metalness: 0.22 });
     const pennantMat = std(0xc92a2a, { roughness: 0.42, emissive: 0x610b10 });
 
-    const reefs = this.instanced(reefGeom, reefMat, valid.length);
-    const bastions = this.instanced(bastionGeom, bastionMat, valid.length);
-    const pennants = this.instanced(pennantGeom, pennantMat, valid.length);
+    const reefs = instanced(reefGeom, reefMat, valid.length);
+    const bastions = instanced(bastionGeom, bastionMat, valid.length);
+    const pennants = instanced(pennantGeom, pennantMat, valid.length);
 
     valid.forEach((t, i) => {
-      const [x, z] = this.tileXZ[t];
+      const [x, z] = this.layout.tileXZ[t];
       const rand = prng(t * 6151 + 911);
       q.setFromAxisAngle(up, (rand() - 0.5) * 0.9);
       m.compose(p.set(x, WATER, z), q, s);
@@ -4958,9 +4613,9 @@ export class BoardRenderer {
       this.board.add(badge);
     });
 
-    this.commit(reefs, valid.length);
-    this.commit(bastions, valid.length);
-    this.commit(pennants, valid.length);
+    commit(reefs, valid.length);
+    commit(bastions, valid.length);
+    commit(pennants, valid.length);
     this.board.add(reefs, bastions, pennants);
     this.disposables.push(
       reefGeom,
@@ -4979,7 +4634,7 @@ export class BoardRenderer {
 
   /** Explorers mode: emerald coral shoal, cork lantern buoy, three leaping golden/silver fish & `🐟 远洋渔场`. */
   private addDeepShoals(deepShoals: number[]) {
-    const valid = [...new Set(deepShoals)].filter((t) => t >= 0 && t < this.tileXZ.length);
+    const valid = [...new Set(deepShoals)].filter((t) => t >= 0 && t < this.layout.tileXZ.length);
     if (!valid.length) return;
 
     const badgeTex = missionBadgeTexture('🐟 远洋渔场', {
@@ -5002,16 +4657,16 @@ export class BoardRenderer {
 
     const shoalModel = this.tileModels?.fishShoal;
     if (shoalModel?.static) {
-      const batch = this.createLayeredBatch(shoalModel, valid.length, this.board, this.disposables);
+      const batch = createLayeredBatch(this.materials, shoalModel, valid.length, this.board, this.disposables);
       const shoalScale = 1.05;
       const baseY = -0.125;
 
       valid.forEach((t, i) => {
-        const [x, z] = this.tileXZ[t];
+        const [x, z] = this.layout.tileXZ[t];
         const yaw = (t * 1.17) % (Math.PI * 2);
         q.setFromAxisAngle(up, yaw);
         s.set(shoalScale, shoalScale, shoalScale);
-        this.setBatchAt(batch, i, m.compose(p.set(x, baseY, z), q, s), color);
+        setBatchAt(batch, i, m.compose(p.set(x, baseY, z), q, s), color);
         this.registerShoalFishAt(x, baseY, z, yaw, shoalScale, (t * 0.31 + 0.14) % 1);
 
         const badge = new THREE.Sprite(badgeMat);
@@ -5020,7 +4675,7 @@ export class BoardRenderer {
         this.board.add(badge);
       });
 
-      this.commitBatch(batch, valid.length);
+      commitBatch(batch, valid.length);
       this.disposables.push(badgeTex, badgeMat);
       return;
     }
@@ -5056,9 +4711,9 @@ export class BoardRenderer {
       emissive: 0x30260c,
     });
 
-    const pools = this.instanced(poolGeom, poolMat, valid.length);
-    const rings = this.instanced(ringGeom, ringMat, valid.length);
-    const fishes = this.instanced(fishGeom, fishMat, valid.length * 3, true);
+    const pools = instanced(poolGeom, poolMat, valid.length);
+    const rings = instanced(ringGeom, ringMat, valid.length);
+    const fishes = instanced(fishGeom, fishMat, valid.length * 3, true);
     pools.castShadow = pools.receiveShadow = false;
     rings.castShadow = rings.receiveShadow = false;
 
@@ -5068,7 +4723,7 @@ export class BoardRenderer {
 
     let nFish = 0;
     valid.forEach((t, i) => {
-      const [x, z] = this.tileXZ[t];
+      const [x, z] = this.layout.tileXZ[t];
       pools.setMatrixAt(i, m.makeTranslation(x, WATER, z));
       rings.setMatrixAt(i, m.makeTranslation(x, WATER, z));
 
@@ -5094,9 +4749,9 @@ export class BoardRenderer {
       this.board.add(badge);
     });
 
-    this.commit(pools, valid.length);
-    this.commit(rings, valid.length);
-    this.commit(fishes, nFish);
+    commit(pools, valid.length);
+    commit(rings, valid.length);
+    commit(fishes, nFish);
     this.board.add(pools, rings, fishes);
     this.disposables.push(
       poolGeom,
@@ -5115,7 +4770,7 @@ export class BoardRenderer {
 
   /** Explorers mode: purple-gold silk dome Spice Pavilion, rotating astrolabe finial & `🏺 香料村` on outer land tiles. */
   private addSpiceIslands(spiceIslands: number[]) {
-    const valid = [...new Set(spiceIslands)].filter((t) => t >= 0 && t < this.tileXZ.length);
+    const valid = [...new Set(spiceIslands)].filter((t) => t >= 0 && t < this.layout.tileXZ.length);
     if (!valid.length) return;
 
     const badgeTex = missionBadgeTexture('🏺 香料村', {
@@ -5138,9 +4793,9 @@ export class BoardRenderer {
 
     const spiceModel = this.tileModels?.spiceVillage;
     if (spiceModel?.static) {
-      const batch = this.createLayeredBatch(spiceModel, valid.length, this.board, this.disposables);
+      const batch = createLayeredBatch(this.materials, spiceModel, valid.length, this.board, this.disposables);
       const finials =
-        spiceModel.rotor && this.instanced(spiceModel.rotor, this.glbStaticMaterial, valid.length);
+        spiceModel.rotor && instanced(spiceModel.rotor, this.materials.static, valid.length);
       const finialSpots: RotorSpot[] = [];
       if (finials) {
         this.board.add(finials);
@@ -5150,12 +4805,12 @@ export class BoardRenderer {
 
       const spiceY = TOP + 0.014;
       valid.forEach((t, i) => {
-        const [x, z] = this.tileXZ[t];
+        const [x, z] = this.layout.tileXZ[t];
         const sx = x - 0.44;
         const sz = z + 0.24;
         const yaw = 0.28;
         q.setFromAxisAngle(up, yaw);
-        this.setBatchAt(batch, i, m.compose(p.set(sx, spiceY, sz), q, s), color);
+        setBatchAt(batch, i, m.compose(p.set(sx, spiceY, sz), q, s), color);
 
         if (finials && spiceModel.rotorPivot && spiceModel.rotorAxis) {
           piv.set(...spiceModel.rotorPivot).applyQuaternion(q);
@@ -5184,8 +4839,8 @@ export class BoardRenderer {
         this.board.add(badge);
       });
 
-      this.commitBatch(batch, valid.length);
-      if (finials) this.commit(finials, finialSpots.length);
+      commitBatch(batch, valid.length);
+      if (finials) commit(finials, finialSpots.length);
       this.disposables.push(badgeTex, badgeMat);
       return;
     }
@@ -5219,12 +4874,12 @@ export class BoardRenderer {
     const goldMat = std(0xf4b938, { metalness: 0.36, roughness: 0.36, emissive: 0x4d3100 });
     const cratesMat = std(0x9e6332, { roughness: 0.8 });
 
-    const canopies = this.instanced(canopyGeom, canopyMat, valid.length);
-    const golds = this.instanced(goldGeom, goldMat, valid.length);
-    const crates = this.instanced(cratesGeom, cratesMat, valid.length);
+    const canopies = instanced(canopyGeom, canopyMat, valid.length);
+    const golds = instanced(goldGeom, goldMat, valid.length);
+    const crates = instanced(cratesGeom, cratesMat, valid.length);
 
     valid.forEach((t, i) => {
-      const [x, z] = this.tileXZ[t];
+      const [x, z] = this.layout.tileXZ[t];
       const sx = x - 0.44;
       const sz = z + 0.24;
       q.setFromAxisAngle(up, 0.28);
@@ -5239,9 +4894,9 @@ export class BoardRenderer {
       this.board.add(badge);
     });
 
-    this.commit(canopies, valid.length);
-    this.commit(golds, valid.length);
-    this.commit(crates, valid.length);
+    commit(canopies, valid.length);
+    commit(golds, valid.length);
+    commit(crates, valid.length);
     this.board.add(canopies, golds, crates);
     this.disposables.push(
       canopyGeom,
@@ -5270,7 +4925,7 @@ export class BoardRenderer {
     const safeH = Math.max(h * 0.45, h - top - bottom);
     const tanV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     const tanH = tanV * this.camera.aspect;
-    const distance = Math.max(this.extent.x / (tanH * (safeW / w)), this.extent.z / (tanV * (safeH / h)));
+    const distance = Math.max(this.layout.extent.x / (tanH * (safeW / w)), this.layout.extent.z / (tanV * (safeH / h)));
     const shiftX = Math.min(left, w - safeW) + safeW / 2 - w / 2;
     const shiftY = Math.min(top, h - safeH) + safeH / 2 - h / 2;
     this.camera.setViewOffset(w, h, -shiftX, -shiftY, w, h);
@@ -5280,7 +4935,7 @@ export class BoardRenderer {
     const zoom = this.fitDistance > 0 && current > 0 ? current / this.fitDistance : 1;
     const dir = current > 0 && this.fitDistance > 0 ? offset.normalize() : CAMERA_DIR;
     this.fitDistance = distance;
-    this.controls.maxTargetRadius = Math.hypot(this.extent.x, this.extent.z) * 0.95;
+    this.controls.maxTargetRadius = Math.hypot(this.layout.extent.x, this.layout.extent.z) * 0.95;
     this.controls.minDistance = 1.35;
     this.controls.maxDistance = Math.max(distance * 1.65, 18);
     const nextDist = THREE.MathUtils.clamp(distance * zoom, this.controls.minDistance, this.controls.maxDistance);
