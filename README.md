@@ -104,11 +104,17 @@ cargo run --release -p isle-sim -- --games 400 --rotate --bots mcts,greedy,greed
 ISLE_UPDATE_TS=1 cargo test -p isle-proto --features ts --test typescript
 ```
 
-端到端测试：通过真实界面以人类身份完整打一局（需要 Playwright + Chromium，并先启动 `pnpm preview`）：
+端到端测试：通过真实界面以人类身份完整打一局。第一次运行前先装好 Chromium，并启动 `pnpm preview`：
+
+```bash
+pnpm --filter @isle/web exec playwright install chromium
+```
 
 ```bash
 node web/e2e/play-through.cjs
 ```
+
+CI 会在每个 PR 和默认分支上自动跑 `web/e2e` 下的脚本：经典、群岛、迷雾各打一整局，再加上场景、联机（开账号）和嵌入版测试，截图保存在该次运行的产物里。没有显卡的机器（比如 CI）画一帧要两秒左右，设置 `E2E_SOFTWARE_GL=1` 后脚本只在截图时才真正绘制 3D 画面，其余逻辑不变。
 
 `E2E_PLAYERS=6` 改为 6 人局（扩展岛屿与特殊建造阶段）。`E2E_SCENARIO=archipelago` 改玩航海群岛：开局优先选海边，在海岸边选择修路还是造船，造船、移船、把海盗移到海上，选金矿资源，并检查至少造过一艘船（联机测试 `online.cjs` 同样支持这个变量，并检查客人在等待房间看到了航海标签）。脚本在终局后还会检查回放：下载回放文件、打开回放、拖动进度条、切换视角、播放，然后从大厅重新载入下载的文件，并从大厅的“本机回放”列表打开这一局。
 
