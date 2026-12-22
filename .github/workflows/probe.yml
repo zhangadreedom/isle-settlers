@@ -13,10 +13,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        rep: [1, 2, 3, 4, 5, 6]
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
         t:
-          - { script: play-through.cjs, serve: preview }
-          - { script: play-through.cjs, serve: preview, scenario: archipelago }
           - { script: play-through.cjs, serve: preview, scenario: fog }
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
