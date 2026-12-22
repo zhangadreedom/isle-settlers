@@ -88,6 +88,20 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     throw new Error(`no visible ${kind} among ${ids.length}`);
   }
 
+  // On the fog map, sail for the nearest unknown tile: a random route can end
+  // the match without uncovering any.
+  const towardsFog = (edges) =>
+    page.evaluate((ids) => {
+      const { game, project } = window.__isle;
+      const fog = (game().view().fog?.terrain ?? []).flatMap((t, i) => (t === 'Fog' ? [project('tile', i)] : []));
+      if (!fog.length) return ids;
+      const distance = (id) => {
+        const p = project('edge', id);
+        return Math.min(...fog.map((f) => Math.hypot(f.x - p.x, f.y - p.y)));
+      };
+      return ids.sort((a, b) => distance(a) - distance(b));
+    }, edges);
+
   const stats = { settlements: 0, roads: 0, cities: 0, bankTrades: 0, offers: 0, deals: 0, answers: 0, discards: 0, robbers: 0, dev: 0, turns: 0, specialBuilds: 0, specialPasses: 0, ships: 0, moves: 0, gold: 0, pirates: 0, routeChoices: 0 };
   let movedTurn = -1;
   const shots = { setup: false, offer: false, robber: false, mid: false, special: false };
@@ -295,7 +309,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
         stats.moves++;
       } else if (SEA && types.has('BuildShip') && v.players[v.me.seat].shipsLeft > 6) {
         await page.click('.build:has-text("船") >> nth=0');
-        await clickSpot('edge', acts.filter((a) => a.type === 'BuildShip').map((a) => a.value));
+        await clickSpot('edge', await towardsFog(acts.filter((a) => a.type === 'BuildShip').map((a) => a.value)));
         stats.ships++;
       } else if (types.has('BuildRoad') && (BUILD_ONLY ? !acts.some((a) => a.type === 'BuildSettlement') : v.players[v.me.seat].roadsLeft > 7)) {
         await page.click('.build >> text=道路');
@@ -433,7 +447,8 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
 
   // The finished local match survives reload without downloading a file.
   await page.reload();
-  await page.getByText('本机回放', { exact: true }).click({ timeout: 8000 });
+  // The button also shows how many replays are saved.
+  await page.locator('.dock-item', { hasText: '本机回放' }).click({ timeout: 8000 });
   const search = page.getByRole('searchbox', { name: '搜索回放' });
   await search.fill('no-such-replay');
   await page.getByText('没有匹配的回放', { exact: true }).waitFor();
