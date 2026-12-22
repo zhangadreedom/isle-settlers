@@ -1,9 +1,9 @@
 // Everything that raids: the robber, the pirate, the barbarian fleet and the buoys marking its approach.
 
 import * as THREE from 'three/webgpu';
-import { BoardLayout } from './board-layout';
+import type { BoardLayout } from './board-layout';
 import { BARBARIAN_PULSE_MS, easeInOut, ROBBER_MS, TOP, WATER } from './constants';
-import { BoardMaterials, commit, instanced, Scratch, type Disposable } from './instancing';
+import { commit, instanced, Scratch, type BoardMaterials, type Disposable } from './instancing';
 import type { BarbarianOarMount, PieceModelSet } from './models';
 import {
   barbarianHull,

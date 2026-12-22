@@ -1,14 +1,14 @@
 // Miniature resource bundles that arc from a producing tile to the winning player's settlement.
 
 import * as THREE from 'three/webgpu';
-import { BoardLayout } from './board-layout';
+import type { BoardLayout } from './board-layout';
 import { easeOutBack, smooth01, TOP } from './constants';
 import {
-  BoardMaterials,
   commitBatch,
   createLayeredBatch,
   Scratch,
   setBatchAt,
+  type BoardMaterials,
   type Disposable,
   type LayeredBatch,
 } from './instancing';

@@ -1,9 +1,9 @@
 // The two (or three) 3D dice and their tray: resting on the table, thrown, bounced and settled.
 
 import * as THREE from 'three/webgpu';
-import { BoardLayout } from './board-layout';
+import type { BoardLayout } from './board-layout';
 import { prng, SEA_TERRAIN, smooth01, WATER } from './constants';
-import { BoardMaterials, type Disposable } from './instancing';
+import type { BoardMaterials, Disposable } from './instancing';
 import type { PieceModelSet } from './models';
 import { buildFallbackDiceTray } from './tabletop-props';
 

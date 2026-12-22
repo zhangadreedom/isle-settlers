@@ -1,4 +1,4 @@
-// Public types of the 3D board, shared by its modules and by the UI.
+// Types of the 3D board, shared by its modules and by the UI.
 
 export type BoardTheme = 'day' | 'sunset' | 'night';
 
@@ -84,4 +84,13 @@ export interface Piece {
   angle: number;
   owner: number;
   born: number;
+}
+
+/** Clock and motion settings of the frame being drawn. */
+export interface Frame {
+  now: number;
+  /** Ambient motion runs right now: the setting is on, the page is visible and the board was touched lately. */
+  ecoActive: boolean;
+  /** The ambient motion setting itself. */
+  ecoMotion: boolean;
 }
