@@ -293,7 +293,19 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
         actedAt = s.legal.version;
         continue;
       }
-      if (types.has('BuildCity')) {
+      // Until the first fog tile is uncovered, ships come before anything else.
+      const exploring = FOG && v.fog.terrain.filter((t) => t === 'Fog').length === 13;
+      // Bank trades worth making: all of them, or only those towards a ship.
+      const SHIP = ['Lumber', 'Wool'];
+      const RES = ['Brick', 'Lumber', 'Wool', 'Grain', 'Ore'];
+      const bankTrades = acts.filter(
+        (a) => a.type === 'MaritimeTrade' && (!exploring || (SHIP.includes(a.value.get) && !SHIP.includes(a.value.give) && !v.me.hand[RES.indexOf(a.value.get)])),
+      );
+      if (exploring && types.has('BuildShip')) {
+        await page.click('.build:has-text("船") >> nth=0');
+        await clickSpot('edge', await towardsFog(acts.filter((a) => a.type === 'BuildShip').map((a) => a.value)));
+        stats.ships++;
+      } else if (types.has('BuildCity')) {
         await page.click('.build >> text=城市');
         await clickSpot('vertex', acts.filter((a) => a.type === 'BuildCity').map((a) => a.value));
         stats.cities++;
@@ -315,11 +327,11 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
         await page.click('.build:has-text("船") >> nth=0');
         await clickSpot('edge', await towardsFog(acts.filter((a) => a.type === 'BuildShip').map((a) => a.value)));
         stats.ships++;
-      } else if (types.has('BuildRoad') && (BUILD_ONLY ? !acts.some((a) => a.type === 'BuildSettlement') : v.players[v.me.seat].roadsLeft > 7)) {
+      } else if (types.has('BuildRoad') && !exploring && (BUILD_ONLY ? !acts.some((a) => a.type === 'BuildSettlement') : v.players[v.me.seat].roadsLeft > 7)) {
         await page.click('.build >> text=道路');
         await clickSpot('edge', acts.filter((a) => a.type === 'BuildRoad').map((a) => a.value));
         stats.roads++;
-      } else if (types.has('BuyDevCard') && !BUILD_ONLY) {
+      } else if (types.has('BuyDevCard') && !exploring && !BUILD_ONLY) {
         await page.click('.build >> text=发展卡');
       } else if (!BUILD_ONLY && (await page.$('.devcard:not([disabled])')) && Math.random() < 0.7) {
         const btn = await page.$('.devcard:not([disabled])');
@@ -334,16 +346,13 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
           await page.click('.modal .choice >> nth=3');
         }
         stats.dev++;
-      } else if (types.has('MaritimeTrade') && (BUILD_ONLY || Math.random() < 0.6)) {
+      } else if (bankTrades.length && (BUILD_ONLY || exploring || Math.random() < 0.6)) {
         // Build-only mode trades the most plentiful card for the scarcest one.
-        const RES0 = ['Brick', 'Lumber', 'Wool', 'Grain', 'Ore'];
         const hand = v.me.hand;
-        const trades = acts.filter((a) => a.type === 'MaritimeTrade');
         const t = BUILD_ONLY
-          ? trades.sort((a, b) => hand[RES0.indexOf(b.value.give)] - hand[RES0.indexOf(a.value.give)] || hand[RES0.indexOf(a.value.get)] - hand[RES0.indexOf(b.value.get)])[0]
-          : trades[0];
+          ? bankTrades.sort((a, b) => hand[RES.indexOf(b.value.give)] - hand[RES.indexOf(a.value.give)] || hand[RES.indexOf(a.value.get)] - hand[RES.indexOf(b.value.get)])[0]
+          : bankTrades[0];
         await page.click('.actions >> text=交易');
-        const RES = ['Brick', 'Lumber', 'Wool', 'Grain', 'Ore'];
         await page.click(`.bank-grid .choice >> nth=${RES.indexOf(t.value.give)}`);
         await page.click(`.modal .choices.row .choice >> nth=${RES.indexOf(t.value.get)}`);
         await page.keyboard.press('Escape');
