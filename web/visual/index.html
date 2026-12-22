@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>html,body{margin:0}#stage{position:relative;width:960px;height:600px;overflow:hidden}canvas{display:block}</style>
+<script>
+  // Fixed clock, fixed random numbers and hand-driven frames: the same calls give the same picture.
+  let seed = 12345;
+  Math.random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  window.clock = 1000;
+  performance.now = () => window.clock;
+  window.frames_ = [];
+  window.requestAnimationFrame = (f) => window.frames_.push(f);
+  window.cancelAnimationFrame = () => {};
+  window.failures = [];
+  addEventListener('error', (e) => window.failures.push(String(e.message)));
+  addEventListener('unhandledrejection', (e) => window.failures.push(String(e.reason)));
+</script></head>
+<body><div id="stage"></div><script type="module" src="./main.ts"></script></body></html>
