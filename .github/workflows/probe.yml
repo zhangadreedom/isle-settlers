@@ -15,7 +15,7 @@ jobs:
       matrix:
         rep: [1]
         t:
-          - { script: probe.cjs, serve: preview }
+          - { script: play-through.cjs, serve: preview }
     env:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
       E2E_SOFTWARE_GL: '1'

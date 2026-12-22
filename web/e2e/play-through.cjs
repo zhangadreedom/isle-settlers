@@ -95,7 +95,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
   // Actions are confirmed asynchronously (the match runs in a worker): after
   // acting at a version, wait for the next version before deciding again.
   let actedAt = -1;
-  const deadline = Date.now() + (PLAYERS > 4 ? 900_000 : 420_000);
+  const deadline = Date.now() + 100_000;
 
   // On failure, keep a screenshot and the state for debugging.
   const fail = async (e) => {
@@ -114,6 +114,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
       continue;
     }
     const v = s.view;
+    console.log(new Date().toISOString().slice(14,23), 'v'+s.legal.version, 't'+v.turn, 'cur'+v.current, v.phase.type, 'acts', [...new Set(s.legal.actions.map((a)=>a.type))].join(','), 'trade', v.trade ? v.trade.responses.slice(0,4).join('/') : '-', 'actedAt', actedAt, 'modal', await page.$eval('.modal h2', (h) => h.textContent).catch(() => 'none'));
     if (v.winner !== null) break;
     if (s.legal.version === actedAt) {
       await page
