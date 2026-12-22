@@ -17,7 +17,7 @@ function canvasTexture(draw: (ctx: CanvasRenderingContext2D, size: number) => vo
   return t;
 }
 
-export function numberTexture(n: number, terrainCode?: number) {
+function numberTexture(n: number, terrainCode?: number) {
   if (terrainCode === undefined) {
     return canvasTexture((ctx, size) => {
       const c = size / 2;
@@ -135,7 +135,7 @@ function roundedPill(ctx: CanvasRenderingContext2D, x: number, y: number, w: num
   ctx.closePath();
 }
 
-export function harborTexture(code: number) {
+function harborTexture(code: number) {
   return canvasTexture((ctx, size) => {
     const c = size / 2;
     const generic = code < 0 || code >= RESOURCE_COLORS.length;
@@ -202,7 +202,7 @@ export function harborTexture(code: number) {
   }, 256);
 }
 
-export function fishingTexture(n: number) {
+function fishingTexture(n: number) {
   return canvasTexture((ctx, size) => {
     const c = size / 2;
     const red = n === 6 || n === 8;
@@ -279,4 +279,37 @@ export function missionBadgeTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
   return tex;
+}
+
+/** Number, harbor and fishing textures, kept across board rebuilds. */
+export class BadgeTextures {
+  private readonly numbers = new Map<string, THREE.Texture>();
+  private readonly harbors = new Map<number, THREE.Texture>();
+  private readonly fishing = new Map<number, THREE.Texture>();
+
+  /** `terrainCode` adds the colorblind terrain tag. */
+  number(n: number, terrainCode?: number): THREE.Texture {
+    const key = terrainCode === undefined ? String(n) : `cb:${n}:${terrainCode}`;
+    let tex = this.numbers.get(key);
+    if (!tex) this.numbers.set(key, (tex = numberTexture(n, terrainCode)));
+    return tex;
+  }
+
+  harbor(code: number): THREE.Texture {
+    let tex = this.harbors.get(code);
+    if (!tex) this.harbors.set(code, (tex = harborTexture(code)));
+    return tex;
+  }
+
+  fishingGround(n: number): THREE.Texture {
+    let tex = this.fishing.get(n);
+    if (!tex) this.fishing.set(n, (tex = fishingTexture(n)));
+    return tex;
+  }
+
+  dispose(): void {
+    for (const cache of [this.numbers, this.harbors, this.fishing]) {
+      for (const t of cache.values()) t.dispose();
+    }
+  }
 }
