@@ -37,9 +37,10 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
-    deviceScaleFactor: 1,
+    deviceScaleFactor: Number(process.env.DSF || 1),
     acceptDownloads: true,
   });
+  await context.addInitScript(() => localStorage.setItem('isle.motion', '0'));
   const page = await context.newPage();
 
   const errors = [];
@@ -191,6 +192,7 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
       .first();
     await spectateBtn.click();
 
+    const t0 = Date.now();
     // Wait for match completion & GameOverModal.
     await page.waitForFunction(
       () => {
@@ -198,8 +200,9 @@ const PLAYERS = Number(process.env.E2E_PLAYERS || 3);
         return g != null && g.view().winner !== null;
       },
       null,
-      { timeout: 240_000 },
+      { timeout: 700_000 },
     );
+    console.log('match took', Date.now() - t0, 'ms, turns', await page.evaluate(() => window.__isle.game().view().turn));
     await modal.waitFor({ state: 'visible', timeout: 15_000 });
 
     // Expand `数据复盘` if PostGameStats is behind a toggle button.

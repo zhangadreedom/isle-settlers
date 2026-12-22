@@ -46,7 +46,8 @@ async function signIn(page, mode, username, password) {
 }
 
 async function player(browser, name, errors) {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: Number(process.env.DSF || 1) });
+  await context.addInitScript(() => localStorage.setItem('isle.motion', '0'));
   const page = await context.newPage();
   // `allow`: console errors expected right now (the browser logs every
   // 4xx response, e.g. the 401 of a deliberately wrong password).

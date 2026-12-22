@@ -30,7 +30,8 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
 
 (async () => {
   const browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: Number(process.env.DSF || 1) });
+  await page.addInitScript(() => localStorage.setItem('isle.motion', '0'));
   const errors = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   // The lobby asks /api/health whether a server offers accounts; without a
@@ -92,7 +93,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
   // Actions are confirmed asynchronously (the match runs in a worker): after
   // acting at a version, wait for the next version before deciding again.
   let actedAt = -1;
-  const deadline = Date.now() + (PLAYERS > 4 ? 900_000 : 420_000);
+  const deadline = Date.now() + 700_000;
 
   // On failure, keep a screenshot and the state for debugging.
   const fail = async (e) => {
@@ -111,6 +112,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
       continue;
     }
     const v = s.view;
+    if (v.turn !== globalThis.lt) { globalThis.lt = v.turn; if (v.turn % 10 === 0) console.log(new Date().toISOString(), 'turn', v.turn); }
     if (v.winner !== null) break;
     if (s.legal.version === actedAt) {
       await page

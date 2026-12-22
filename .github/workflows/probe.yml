@@ -1,0 +1,53 @@
+name: Probe
+on:
+  push:
+    branches: [claude/e2e-probe]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  probe:
+    name: ${{ matrix.script }} ${{ matrix.scenario }} dsf=${{ matrix.dsf }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { script: probe.cjs, dsf: 1, serve: preview }
+          - { script: play-through.cjs, dsf: 1, serve: preview }
+          - { script: play-through.cjs, dsf: 0.5, serve: preview }
+          - { script: play-through.cjs, dsf: 0.5, serve: preview, scenario: archipelago }
+          - { script: play-through.cjs, dsf: 0.5, serve: preview, scenario: fog }
+          - { script: scenarios.cjs, dsf: 1, serve: preview }
+          - { script: scenarios.cjs, dsf: 0.5, serve: preview }
+          - { script: online.cjs, dsf: 0.5, serve: isle-server }
+          - { script: online.cjs, dsf: 1, serve: isle-server }
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+      DSF: ${{ matrix.dsf }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: corepack enable && corepack prepare pnpm@10.28.0 --activate && pnpm install --frozen-lockfile
+      - run: pnpm --filter @isle/web exec playwright install --with-deps --only-shell chromium
+      - uses: actions/download-artifact@v4
+        with:
+          name: e2e-builds
+          run-id: 51088390236
+          github-token: ${{ github.token }}
+      - if: matrix.serve == 'preview'
+        run: |
+          nohup pnpm --filter @isle/web exec vite preview --host 127.0.0.1 --port 4173 --strictPort > serve.log 2>&1 &
+          timeout 60 bash -c 'until curl -fso /dev/null http://127.0.0.1:4173/; do sleep 1; done'
+          echo 'E2E_URL=http://127.0.0.1:4173/' >> "$GITHUB_ENV"
+      - if: matrix.serve == 'isle-server'
+        run: |
+          chmod +x target/release/isle-server
+          nohup target/release/isle-server --addr 127.0.0.1:8080 --data-dir "$RUNNER_TEMP/isle-data" --bot-delay 0.3 > serve.log 2>&1 &
+          timeout 60 bash -c 'until curl -fso /dev/null http://127.0.0.1:8080/api/health; do sleep 1; done'
+          echo 'E2E_URL=http://127.0.0.1:8080/' >> "$GITHUB_ENV"
+      - env:
+          E2E_SCENARIO: ${{ matrix.scenario }}
+        run: time node web/e2e/${{ matrix.script }}
