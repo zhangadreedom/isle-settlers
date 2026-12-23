@@ -3,11 +3,15 @@
 //!
 //! Hidden information is: other players' hand composition, other players'
 //! development cards, the order of the development deck and the RNG (future
-//! dice and steals). The result depends only on public information, `me`'s
-//! own cards and the random generator — never on the true hidden values — so
-//! a bot that searches determinized states cannot cheat.
+//! dice and steals). What an open trade offer reveals counts as public. The
+//! result depends only on public information, `me`'s own cards and the random
+//! generator — never on the true hidden values — so a bot that searches
+//! determinized states cannot cheat.
 
-use isle_core::{Commodity, CommoditySet, DevCard, GameState, Resource, ResourceSet, Rng};
+use isle_core::{
+    Commodity, CommoditySet, DevCard, GameState, MAX_PLAYERS, Resource, ResourceSet, Rng,
+    TradeResponse,
+};
 
 /// A random full state consistent with `me`'s knowledge of `s`.
 pub fn determinize(s: &GameState, me: u8, rng: &mut Rng) -> GameState {
@@ -19,10 +23,13 @@ pub fn determinize(s: &GameState, me: u8, rng: &mut Rng) -> GameState {
     // Resources. The cards held by opponents, taken together, are public:
     // whatever is neither in the bank nor in my hand. Only who holds which
     // card is unknown, so deal that multiset out by the public hand sizes.
+    // An open trade offer shows some of them, though: those stay in place.
+    let shown = cards_shown_by_offer(s);
     let mut pool: Vec<Resource> = Vec::with_capacity(5 * layout.bank_per_resource() as usize);
     for r in Resource::ALL {
         let elsewhere = layout.bank_per_resource() - s.bank[r] - s.players[me].hand[r];
-        pool.extend(std::iter::repeat_n(r, elsewhere as usize));
+        let placed: u8 = (0..n).filter(|&q| q != me).map(|q| shown[q][r]).sum();
+        pool.extend(std::iter::repeat_n(r, (elsewhere - placed) as usize));
     }
     rng.shuffle(&mut pool);
     let mut cards = pool.into_iter();
@@ -30,9 +37,8 @@ pub fn determinize(s: &GameState, me: u8, rng: &mut Rng) -> GameState {
         if q == me {
             continue;
         }
-        let count = s.players[q].hand.total();
-        let mut hand = ResourceSet::EMPTY;
-        for _ in 0..count {
+        let mut hand = shown[q];
+        for _ in hand.total()..s.players[q].hand.total() {
             hand[cards.next().expect("hand sizes match the pool")] += 1;
         }
         d.players[q].hand = hand;
@@ -118,11 +124,27 @@ pub fn determinize(s: &GameState, me: u8, rng: &mut Rng) -> GameState {
     d
 }
 
+/// Cards each player is publicly known to hold because of the open trade
+/// offer: only someone who has the cards may make or accept it, and no hand
+/// changes while it stands.
+fn cards_shown_by_offer(s: &GameState) -> [ResourceSet; MAX_PLAYERS] {
+    let mut shown = [ResourceSet::EMPTY; MAX_PLAYERS];
+    if let Some(offer) = s.trade {
+        for q in 0..s.num_players() {
+            if offer.responses[q] == TradeResponse::Accepted {
+                shown[q] = offer.get;
+            }
+        }
+        shown[s.current as usize] = offer.give;
+    }
+    shown
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::{Bot, WeightedRandomBot};
-    use isle_core::GameConfig;
+    use isle_core::{Action, GameConfig};
 
     pub(crate) fn sample_states() -> Vec<GameState> {
         let mut out = Vec::new();
@@ -224,9 +246,74 @@ pub(crate) mod tests {
         }
     }
 
+    /// Every sampled state with an offer on the table that some players have
+    /// accepted.
+    fn states_with_accepted_offers() -> Vec<GameState> {
+        let mut out = Vec::new();
+        for mut g in sample_states() {
+            let me = g.current;
+            if g.phase != isle_core::Phase::Main || g.trade.is_some() {
+                continue;
+            }
+            let hand = g.players[me as usize].hand;
+            let offer = Resource::ALL.into_iter().find_map(|give| {
+                let get = Resource::ALL.into_iter().find(|&get| {
+                    get != give
+                        && (0..g.num_players())
+                            .any(|q| q != me as usize && g.players[q].hand[get] > 0)
+                })?;
+                (hand[give] > 0).then_some((give, get))
+            });
+            let Some((give, get)) = offer else { continue };
+            g.apply(
+                me,
+                Action::ProposeTrade {
+                    give: ResourceSet::single(give, 1),
+                    get: ResourceSet::single(get, 1),
+                },
+            )
+            .unwrap();
+            for q in 0..g.num_players() as u8 {
+                if q != me {
+                    let accept = g.players[q as usize].hand[get] > 0;
+                    g.apply(q, Action::RespondTrade { accept }).unwrap();
+                }
+            }
+            out.push(g);
+        }
+        assert!(out.len() > 50, "only {} states with offers", out.len());
+        out
+    }
+
+    /// Who accepted an offer holds the cards asked for, and who made it holds
+    /// the cards offered: both are public, so no guess may contradict them.
+    #[test]
+    fn open_offers_stay_possible() {
+        for g in states_with_accepted_offers() {
+            let current = g.current;
+            let mut legal = Vec::new();
+            g.legal_actions(current, &mut legal);
+            for me in 0..g.num_players() as u8 {
+                for seed in 0..8 {
+                    let d = determinize(&g, me, &mut Rng::new(seed));
+                    d.check_invariants().unwrap();
+                    for &a in &legal {
+                        if matches!(a, Action::ConfirmTrade { .. }) {
+                            assert_eq!(d.check(current, a), Ok(()), "{a:?} seen by {me}");
+                        }
+                    }
+                    for q in 0..g.num_players() {
+                        assert_eq!(d.players[q].hand.total(), g.players[q].hand.total());
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn result_does_not_depend_on_hidden_information() {
-        for (i, g) in sample_states().iter().enumerate() {
+        let states = [sample_states(), states_with_accepted_offers()].concat();
+        for (i, g) in states.iter().enumerate() {
             for me in 0..g.num_players() as u8 {
                 // Two states that look the same to `me`...
                 let other = scramble(g, me, i as u64 * 31 + me as u64);

@@ -999,6 +999,56 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    /// Regression: a search on an open offer someone had accepted used to
+    /// panic, because the guessed hands could take the traded card away from
+    /// the player who had just said yes.
+    #[test]
+    fn plays_games_with_trade_offers_cleanly() {
+        use isle_core::{Action, Scenario};
+        let mut confirmed = 0;
+        for (scenario, players) in [
+            (Scenario::Classic, 4u8),
+            (Scenario::Archipelago, 4),
+            (Scenario::Citadels, 4),
+            (Scenario::Explorers, 6),
+        ] {
+            for seed in 0..2u64 {
+                let mut g = GameState::new(GameConfig::scenario(scenario, players), seed).unwrap();
+                let mut bots: Vec<MctsBot> = (0..players as u64)
+                    .map(|k| {
+                        let config = MctsConfig {
+                            iterations: 40,
+                            ..MctsConfig::default()
+                        };
+                        let mut bot = MctsBot::with_config(seed * 8 + k, config);
+                        bot.set_propose_trades(true);
+                        bot
+                    })
+                    .collect();
+                let mut legal = Vec::new();
+                // Like the server: everyone else answers an offer first.
+                while let Some(next) = g.to_move()
+                    && g.turn < 120
+                {
+                    let p = g
+                        .trade
+                        .and_then(|offer| {
+                            (0..players).find(|&q| {
+                                offer.responses[q as usize] == isle_core::TradeResponse::Pending
+                            })
+                        })
+                        .unwrap_or(next);
+                    g.legal_actions(p, &mut legal);
+                    let a = bots[p as usize].choose(&g, p, &legal);
+                    confirmed += u32::from(matches!(a, Action::ConfirmTrade { .. }));
+                    g.apply(p, a).unwrap();
+                    g.check_invariants().unwrap();
+                }
+            }
+        }
+        assert!(confirmed > 10, "only {confirmed} trades went through");
+    }
+
     #[test]
     fn plays_citadels_games_cleanly() {
         let mut g =

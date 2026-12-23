@@ -138,6 +138,26 @@ struct Conn {
     last_chat: Option<Instant>,
 }
 
+/// The bot playing a seat: its own level for bot seats, autopilot for
+/// everyone else.
+fn seat_bot(kind: &SeatKind, seat: u8, seed: u64, config: &ServerConfig) -> Box<dyn Bot + Send> {
+    let name: std::borrow::Cow<'_, str> = match *kind {
+        SeatKind::Bot(level, persona) => {
+            level.bot_name_with_persona(persona, &config.hard_bot).into()
+        }
+        // Autopilot for disconnected players.
+        _ => "greedy".into(),
+    };
+    let seed = seed.rotate_left(seat as u32 * 8) ^ seat as u64;
+    let mut bot = bot_by_name(&name, seed)
+        .or_else(|| bot_by_name("greedy", seed))
+        .expect("known bot");
+    if matches!(kind, SeatKind::Bot(..)) {
+        bot.set_propose_trades(true);
+    }
+    bot
+}
+
 struct Game {
     state: GameState,
     /// One per seat: plays bot seats, and humans' seats on autopilot.
@@ -152,23 +172,7 @@ impl Game {
         let bots = seats
             .iter()
             .enumerate()
-            .map(|(i, s)| {
-                let name: std::borrow::Cow<'_, str> = match s.kind {
-                    SeatKind::Bot(level, persona) => {
-                        level.bot_name_with_persona(persona, &config.hard_bot).into()
-                    }
-                    // Autopilot for disconnected players.
-                    _ => "greedy".into(),
-                };
-                let seed = seed.rotate_left(i as u32 * 8) ^ i as u64;
-                let mut bot = bot_by_name(&name, seed)
-                    .or_else(|| bot_by_name("greedy", seed))
-                    .expect("known bot");
-                if matches!(s.kind, SeatKind::Bot(..)) {
-                    bot.set_propose_trades(true);
-                }
-                Some(bot)
-            })
+            .map(|(i, s)| Some(seat_bot(&s.kind, i as u8, seed, config)))
             .collect();
         Game {
             state,
@@ -1176,17 +1180,22 @@ impl Room {
         let Some(mut bot) = game.bots[p as usize].take() else {
             return;
         };
+        let version = game.version();
+        let options = legal.clone();
         let thinking = tokio::task::spawn_blocking(move || {
-            let action = bot.choose(&state, p, &legal);
+            let action = bot.choose(&state, p, &options);
             (bot, action)
         });
         let (bot, action) = match thinking.await {
             Ok(done) => done,
             Err(e) => {
+                // The normal AI makes this one move, so the game goes on;
+                // from the next one a fresh bot of the seat's level plays.
                 tracing::error!(room = %self.id, seat = p, "bot panicked: {e}; replacing it");
-                let game = self.game.as_mut().expect("game running");
-                game.bots[p as usize] = bot_by_name("greedy", self.seed ^ p as u64);
-                return;
+                let seed = self.seed ^ u64::from(version);
+                let bot = seat_bot(&self.seats[p as usize].kind, p, seed, &self.config);
+                let mut stand_in = bot_by_name("greedy", seed).expect("known bot");
+                (bot, stand_in.choose(&state, p, &legal))
             }
         };
         let game = self.game.as_mut().expect("game running");
@@ -1563,5 +1572,52 @@ impl Room {
         {
             tracing::error!(room = %self.id, "could not save room: {e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct PanicBot;
+
+    impl Bot for PanicBot {
+        fn name(&self) -> &'static str {
+            "panic"
+        }
+
+        fn choose(&mut self, _: &GameState, _: u8, _: &[Action]) -> Action {
+            panic!("test: this bot always fails")
+        }
+    }
+
+    /// A bot that fails costs its seat one move by the normal AI, not its
+    /// level for the rest of the game.
+    #[tokio::test]
+    async fn a_failing_bot_keeps_its_level() {
+        let config = ServerConfig {
+            hard_bot: "mcts:20".into(),
+            ..ServerConfig::default()
+        };
+        let registry = Registry::new(config, None);
+        let options = RoomOptions {
+            players: 3,
+            bots: BotLevel::Hard,
+            ranked: false,
+            scenario: Scenario::Classic,
+            rules: HouseRules::default(),
+            is_public: false,
+        };
+        let (mut room, _) = Room::new_lobby("TEST".into(), options, "Ann".into(), None, &registry);
+        for s in &mut room.seats {
+            s.kind = SeatKind::Bot(BotLevel::Hard, BotPersona::Balanced);
+        }
+        let state = GameState::new(GameConfig::scenario(Scenario::Classic, 3), 1).unwrap();
+        room.game = Some(Game::new(state, &room.seats, 1, &room.config));
+        room.game.as_mut().unwrap().bots[0] = Some(Box::new(PanicBot));
+        room.step_seat_with_bot(0).await;
+        let game = room.game.as_ref().unwrap();
+        assert_eq!(game.version(), 1, "the game goes on");
+        assert_eq!(game.bots[0].as_ref().unwrap().name(), "mcts");
     }
 }
