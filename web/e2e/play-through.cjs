@@ -7,7 +7,8 @@
 //
 // Env: E2E_URL (default http://localhost:4173/), E2E_AI=困难 (difficulty), BUILD_ONLY=1 (never trade
 // with players or buy cards; exercises building), E2E_PLAYERS=2..6 (default 4; 5-6 use the
-// extended island and the special building phase), TRACE=1. E2E_EMBED=1
+// extended island and the special building phase), TRACE=1, E2E_SOFTWARE_GL=1 on machines
+// without a GPU (see software-gl.cjs). E2E_EMBED=1
 // targets the static embedded build, which can watch but not download replays.
 //
 // After the game it opens the replay from the game-over dialog, scrubs and
@@ -16,6 +17,7 @@
 const { chromium, devices } = require('playwright');
 const path = require('path');
 const fs = require('fs');
+const softwareGl = require('./software-gl.cjs');
 const OUT = process.argv[2] || path.join(__dirname, 'out');
 fs.mkdirSync(OUT, { recursive: true });
 const EMBED = process.env.E2E_EMBED === '1';
@@ -31,6 +33,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  await softwareGl.prepare(page);
   const errors = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   // The lobby asks /api/health whether a server offers accounts; without a
@@ -50,7 +53,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
   } else if (SEA) await page.click('.seg >> text=航海 · 群岛');
   await page.click(`.seg >> text=${PLAYERS} 人`);
   await page.waitForTimeout(300);
-  await page.screenshot({ path: `${OUT}/p1-${P}lobby.png` });
+  await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}lobby.png` });
   await page.click('details.house-rules summary');
   await page.click('.seg >> text=先手');
   await page.click('.seg >> text=快速');
@@ -85,18 +88,36 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     throw new Error(`no visible ${kind} among ${ids.length}`);
   }
 
-  const stats = { settlements: 0, roads: 0, cities: 0, bankTrades: 0, offers: 0, deals: 0, discards: 0, robbers: 0, dev: 0, turns: 0, specialBuilds: 0, specialPasses: 0, ships: 0, moves: 0, gold: 0, pirates: 0, routeChoices: 0 };
+  const fogTiles = (view) => view.fog.terrain.filter((t) => t === 'Fog').length;
+
+  // On the fog map, sail for the nearest unknown tile: a random route can end
+  // the match without uncovering any.
+  const towardsFog = (edges) =>
+    page.evaluate((ids) => {
+      const { game, project } = window.__isle;
+      const fog = (game().view().fog?.terrain ?? []).flatMap((t, i) => (t === 'Fog' ? [project('tile', i)] : []));
+      if (!fog.length) return ids;
+      const distance = (id) => {
+        const p = project('edge', id);
+        return Math.min(...fog.map((f) => Math.hypot(f.x - p.x, f.y - p.y)));
+      };
+      return ids.sort((a, b) => distance(a) - distance(b));
+    }, edges);
+
+  const stats = { settlements: 0, roads: 0, cities: 0, bankTrades: 0, offers: 0, deals: 0, answers: 0, discards: 0, robbers: 0, dev: 0, turns: 0, specialBuilds: 0, specialPasses: 0, ships: 0, moves: 0, gold: 0, pirates: 0, routeChoices: 0 };
   let movedTurn = -1;
   const shots = { setup: false, offer: false, robber: false, mid: false, special: false };
   let triedOfferTurn = -1;
   // Actions are confirmed asynchronously (the match runs in a worker): after
   // acting at a version, wait for the next version before deciding again.
   let actedAt = -1;
-  const deadline = Date.now() + (PLAYERS > 4 ? 900_000 : 420_000);
+  const limit = PLAYERS > 4 ? 900_000 : 420_000;
+  let deadline = Date.now() + limit;
+  let games = 1;
 
   // On failure, keep a screenshot and the state for debugging.
   const fail = async (e) => {
-    await page.screenshot({ path: `${OUT}/p1-${P}error.png` }).catch(() => {});
+    await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}error.png` }).catch(() => {});
     const s = await state().catch(() => null);
     console.error('failed in phase', JSON.stringify(s?.view.phase), 'trade', JSON.stringify(s?.view.trade),
       'modal', await page.$eval('.modal h2', (h) => h.textContent).catch(() => 'none'));
@@ -111,7 +132,19 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
       continue;
     }
     const v = s.view;
-    if (v.winner !== null) break;
+    if (v.winner !== null) {
+      // With bad dice nobody reaches the fog before the match ends (it happens
+      // now and then): that is a fair game, not a bug, so play another one.
+      if (!FOG || fogTiles(v) < 13 || games === 3) break;
+      games++;
+      console.log(`no fog uncovered, starting game ${games}`);
+      await page.click('.modal >> text=再来一局');
+      await page.waitForFunction(() => window.__isle.game()?.view().winner === null);
+      deadline = Date.now() + limit;
+      actedAt = movedTurn = triedOfferTurn = -1;
+      stats.ships = 0;
+      continue;
+    }
     if (s.legal.version === actedAt) {
       await page
         .waitForFunction((v) => window.__isle.game()?.legal().version !== v, actedAt, { timeout: 4000 })
@@ -129,7 +162,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     if (v.phase.type === 'SetupSettlement') {
       if (!shots.setup) {
         await page.waitForTimeout(300);
-        await page.screenshot({ path: `${OUT}/p1-${P}setup.png` });
+        await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}setup.png` });
         shots.setup = true;
       }
       // Prefer high-production spots (sum of pips of adjacent tiles).
@@ -150,24 +183,28 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
                 around++;
                 if (terrain[t] === 6) water = true;
               }
-          // Seafaring: a coastal start can launch ships.
-          if (sea && (water || around < 3)) s += 4;
+          // Seafaring: always start on the coast, to be able to launch ships.
+          if (sea && (water || around < 3)) s += 100;
           return s;
         };
         return ids.sort((a, b) => score(b) - score(a));
       }, [acts.filter((a) => a.type === 'BuildSettlement').map((a) => a.value), SEA]);
       await clickSpot('vertex', ranked);
     } else if (v.phase.type === 'SetupRoad' || v.phase.type === 'RoadBuilding') {
-      const edges = acts.filter((a) => a.type === 'BuildRoad' || a.type === 'BuildShip').map((a) => a.value);
-      await clickSpot('edge', [...new Set(edges)]);
-      // A coastal edge asks which piece; take the ship half the time.
+      const of = (type) => acts.filter((a) => a.type === type).map((a) => a.value);
+      const roads = of('BuildRoad');
+      const ships = await towardsFog(of('BuildShip'));
+      // Launch the first ship right away: later ones depend on the dice.
+      const first = stats.ships === 0;
+      const edge = await clickSpot('edge', [...new Set(first ? [...ships, ...roads] : [...roads, ...ships])]);
+      // A coastal edge asks which piece; after the first ship, take one half the time.
       await page.waitForTimeout(120);
       if (await page.$('.modal h2:has-text("修路还是造船")')) {
-        const ship = Math.random() < 0.5;
+        const ship = first || Math.random() < 0.5;
         await page.click(`.modal .choice >> text=${ship ? '船' : '道路'}`);
         stats.routeChoices++;
         stats[ship ? 'ships' : 'roads']++;
-      } else stats.roads++;
+      } else stats[roads.includes(edge) ? 'roads' : 'ships']++;
     } else if (types.has('ChooseGold')) {
       // Gold field: pick what the dialog asks for, from the first piles.
       await page.waitForSelector('.modal h2:has-text("金矿")');
@@ -191,6 +228,17 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
       }
       await page.click('text=确认弃牌');
       stats.discards++;
+    } else if (types.has('RespondTrade')) {
+      // An AI offers a trade on its turn and waits for every answer.
+      if (v.trade.responses[v.me.seat] !== 'Pending') {
+        await page.waitForTimeout(120);
+        continue;
+      }
+      await page.waitForSelector('.incoming button');
+      const accept = BUILD_ONLY ? null : await page.$('.incoming button.primary:not([disabled])');
+      if (accept) await accept.click();
+      else await page.click('.incoming button:has-text("拒绝")');
+      stats.answers++;
     } else if (v.phase.type === 'MoveRobber') {
       let tiles = [...new Set(acts.map((a) => a.value.tile))];
       // On the archipelago, send the pirate out now and then.
@@ -204,7 +252,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
       await clickSpot('tile', tiles);
       if (!shots.robber) {
         await page.waitForTimeout(200);
-        await page.screenshot({ path: `${OUT}/p1-${P}robber.png` });
+        await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}robber.png` });
         shots.robber = true;
       }
       await page.waitForTimeout(150);
@@ -220,7 +268,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     } else if (v.phase.type === 'SpecialBuild' && v.toMove === v.me.seat) {
       // Out-of-turn building: build what we can afford, otherwise pass.
       if (!shots.special) {
-        await page.screenshot({ path: `${OUT}/p1-${P}special-build.png` });
+        await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}special-build.png` });
         shots.special = true;
       }
       if (await page.$('.actions >> text=交易')) throw new Error('trading offered during special building');
@@ -249,7 +297,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
           continue;
         }
         if (!shots.offer) {
-          await page.screenshot({ path: `${OUT}/p1-${P}trade.png` });
+          await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}trade.png` });
           shots.offer = true;
         }
         const deal = await page.$('.response button.primary:not([disabled])');
@@ -261,7 +309,20 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
         actedAt = s.legal.version;
         continue;
       }
-      if (types.has('BuildCity')) {
+      // Until the first fog tile is uncovered, new ships come before anything else,
+      // and none is moved: that would pull back the one closest to the fog.
+      const exploring = FOG && fogTiles(v) === 13;
+      // Bank trades worth making: all of them, or only those towards a ship.
+      const SHIP = ['Lumber', 'Wool'];
+      const RES = ['Brick', 'Lumber', 'Wool', 'Grain', 'Ore'];
+      const bankTrades = acts.filter(
+        (a) => a.type === 'MaritimeTrade' && (!exploring || (SHIP.includes(a.value.get) && !SHIP.includes(a.value.give) && !v.me.hand[RES.indexOf(a.value.get)])),
+      );
+      if (exploring && types.has('BuildShip')) {
+        await page.click('.build:has-text("船") >> nth=0');
+        await clickSpot('edge', await towardsFog(acts.filter((a) => a.type === 'BuildShip').map((a) => a.value)));
+        stats.ships++;
+      } else if (types.has('BuildCity')) {
         await page.click('.build >> text=城市');
         await clickSpot('vertex', acts.filter((a) => a.type === 'BuildCity').map((a) => a.value));
         stats.cities++;
@@ -269,7 +330,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
         await page.click('.build >> text=村庄');
         await clickSpot('vertex', acts.filter((a) => a.type === 'BuildSettlement').map((a) => a.value));
         stats.settlements++;
-      } else if (SEA && types.has('MoveShip') && movedTurn !== v.turn && Math.random() < 0.5) {
+      } else if (SEA && !exploring && types.has('MoveShip') && movedTurn !== v.turn && Math.random() < 0.5) {
         // Move a ship: pick it, then where it goes.
         movedTurn = v.turn;
         const moves = acts.filter((a) => a.type === 'MoveShip');
@@ -277,17 +338,17 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
         await clickSpot('edge', [...new Set(moves.map((m) => m.value.from))]);
         await page.waitForTimeout(150);
         const from = await page.evaluate(() => window.__isle.game().moveFrom());
-        await clickSpot('edge', moves.filter((m) => m.value.from === from).map((m) => m.value.to));
+        await clickSpot('edge', await towardsFog(moves.filter((m) => m.value.from === from).map((m) => m.value.to)));
         stats.moves++;
       } else if (SEA && types.has('BuildShip') && v.players[v.me.seat].shipsLeft > 6) {
         await page.click('.build:has-text("船") >> nth=0');
-        await clickSpot('edge', acts.filter((a) => a.type === 'BuildShip').map((a) => a.value));
+        await clickSpot('edge', await towardsFog(acts.filter((a) => a.type === 'BuildShip').map((a) => a.value)));
         stats.ships++;
-      } else if (types.has('BuildRoad') && (BUILD_ONLY ? !acts.some((a) => a.type === 'BuildSettlement') : v.players[v.me.seat].roadsLeft > 7)) {
+      } else if (types.has('BuildRoad') && !exploring && (BUILD_ONLY ? !acts.some((a) => a.type === 'BuildSettlement') : v.players[v.me.seat].roadsLeft > 7)) {
         await page.click('.build >> text=道路');
         await clickSpot('edge', acts.filter((a) => a.type === 'BuildRoad').map((a) => a.value));
         stats.roads++;
-      } else if (types.has('BuyDevCard') && !BUILD_ONLY) {
+      } else if (types.has('BuyDevCard') && !exploring && !BUILD_ONLY) {
         await page.click('.build >> text=发展卡');
       } else if (!BUILD_ONLY && (await page.$('.devcard:not([disabled])')) && Math.random() < 0.7) {
         const btn = await page.$('.devcard:not([disabled])');
@@ -302,16 +363,13 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
           await page.click('.modal .choice >> nth=3');
         }
         stats.dev++;
-      } else if (types.has('MaritimeTrade') && (BUILD_ONLY || Math.random() < 0.6)) {
+      } else if (bankTrades.length && (BUILD_ONLY || exploring || Math.random() < 0.6)) {
         // Build-only mode trades the most plentiful card for the scarcest one.
-        const RES0 = ['Brick', 'Lumber', 'Wool', 'Grain', 'Ore'];
         const hand = v.me.hand;
-        const trades = acts.filter((a) => a.type === 'MaritimeTrade');
         const t = BUILD_ONLY
-          ? trades.sort((a, b) => hand[RES0.indexOf(b.value.give)] - hand[RES0.indexOf(a.value.give)] || hand[RES0.indexOf(a.value.get)] - hand[RES0.indexOf(b.value.get)])[0]
-          : trades[0];
+          ? bankTrades.sort((a, b) => hand[RES.indexOf(b.value.give)] - hand[RES.indexOf(a.value.give)] || hand[RES.indexOf(a.value.get)] - hand[RES.indexOf(b.value.get)])[0]
+          : bankTrades[0];
         await page.click('.actions >> text=交易');
-        const RES = ['Brick', 'Lumber', 'Wool', 'Grain', 'Ore'];
         await page.click(`.bank-grid .choice >> nth=${RES.indexOf(t.value.give)}`);
         await page.click(`.modal .choices.row .choice >> nth=${RES.indexOf(t.value.get)}`);
         await page.keyboard.press('Escape');
@@ -329,7 +387,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
         stats.offers++;
       } else {
         if (!shots.mid && v.turn > 20) {
-          await page.screenshot({ path: `${OUT}/p1-${P}midgame.png` });
+          await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}midgame.png` });
           shots.mid = true;
         }
         if (process.env.TRACE) console.log('end turn', v.turn, 'hand', JSON.stringify(v.me.hand), 'legal', [...types].join(','), 'phase', v.phase.type);
@@ -350,7 +408,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
   const final = await state();
   if (final?.view.winner == null) await fail(new Error('match did not reach a winner before the deadline'));
   await page.waitForTimeout(800);
-  await page.screenshot({ path: `${OUT}/p1-${P}gameover.png` });
+  await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}gameover.png` });
   console.log('winner:', final.view.winner, 'me:', final.view.me.seat, 'turn:', final.view.turn, 'points:', JSON.stringify(final.view.finalPoints));
   console.log('stats:', JSON.stringify(stats));
   console.log('log tail:', (await page.$$eval('.log li', (els) => els.slice(-4).map((e) => e.textContent))).join(' | '));
@@ -389,7 +447,7 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
     return { pos: g.replay.position(), me: g.me, hand: g.view().me?.hand ?? null, log: document.querySelectorAll('.log li').length };
   });
   if (mid.me !== final.view.me.seat || !mid.hand || mid.log === 0) errors.push(`replay perspective/log wrong: ${JSON.stringify(mid)}`);
-  await page.screenshot({ path: `${OUT}/p1-${P}replay.png` });
+  await softwareGl.screenshot(page, { path: `${OUT}/p1-${P}replay.png` });
   await page.click('.replay-bar >> text=4×');
   await page.click('.replay-play');
   await page.waitForTimeout(1500);
@@ -419,28 +477,30 @@ const P = (BUILD_ONLY ? 'b-' : '') + (FOG ? 'fog-' : SEA ? 'sea-' : '') + (PLAYE
 
   // The finished local match survives reload without downloading a file.
   await page.reload();
-  await page.getByText('本机回放', { exact: true }).click({ timeout: 8000 });
+  // The button also shows how many replays are saved.
+  await page.locator('.dock-item', { hasText: '本机回放' }).click({ timeout: 8000 });
   const search = page.getByRole('searchbox', { name: '搜索回放' });
   await search.fill('no-such-replay');
   await page.getByText('没有匹配的回放', { exact: true }).waitFor();
   await search.fill(`${PLAYERS} 人`);
-  await page.getByRole('button', { name: '打开本机回放' }).click();
+  await page.getByRole('button', { name: '打开本机回放' }).first().click();
   await page.waitForSelector('.replay-bar');
   const savedLength = await page.evaluate(() => window.__isle.game().replay.length);
   if (savedLength !== total) errors.push(`saved replay has ${savedLength} actions, expected ${total}`);
   console.log('local replay history: reload/search/open ok');
 
   const mobile = await browser.newPage({ ...devices['iPhone 13'] });
+  await softwareGl.prepare(mobile);
   mobile.on('pageerror', (e) => errors.push(`mobile pageerror: ${e.message}`));
   await mobile.goto(URL);
   await mobile.waitForFunction(() => !document.querySelector('.lobby button.primary')?.disabled);
-  await mobile.screenshot({ path: `${OUT}/p1-${P}mobile-lobby.png` });
+  await softwareGl.screenshot(mobile, { path: `${OUT}/p1-${P}mobile-lobby.png` });
   await mobile.click('details.house-rules summary');
   await mobile.click('.seg >> text=先手');
   await mobile.click('text=开始游戏');
   await mobile.waitForFunction(() => window.__isle.game()?.legal().actions.length > 0, null, { timeout: 30000 });
   await mobile.waitForTimeout(500);
-  await mobile.screenshot({ path: `${OUT}/p1-${P}mobile-setup.png` });
+  await softwareGl.screenshot(mobile, { path: `${OUT}/p1-${P}mobile-setup.png` });
   console.log('mobile overflow:', await mobile.evaluate(() => document.documentElement.scrollWidth > innerWidth));
   console.log('errors:', errors.length ? errors.slice(0, 10) : 'none');
   await browser.close();

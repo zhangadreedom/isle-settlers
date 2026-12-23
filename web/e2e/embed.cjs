@@ -8,12 +8,14 @@
 //   node web/e2e/embed.cjs [screenshot-dir]
 //
 // Env: E2E_AI=简单|普通|困难 (default 困难), E2E_PLAYERS=2..6 (default 2),
-// E2E_DIST (default web/dist-embed).
+// E2E_DIST (default web/dist-embed), E2E_SOFTWARE_GL=1 on machines without a GPU
+// (see software-gl.cjs).
 // Requires the `playwright` package with Chromium available.
 const { chromium } = require('playwright');
 const http = require('http');
 const path = require('path');
 const fs = require('fs');
+const softwareGl = require('./software-gl.cjs');
 
 const OUT = process.argv[2] || path.join(__dirname, 'out');
 fs.mkdirSync(OUT, { recursive: true });
@@ -91,6 +93,7 @@ function serve() {
       });
     }
   });
+  await softwareGl.prepare(context);
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
@@ -106,7 +109,7 @@ function serve() {
   await page.waitForFunction(() => /WebGL2|WebGPU/.test(document.querySelector('.renderer-info')?.textContent ?? ''));
   const backend = await page.$eval('.renderer-info', (el) => el.textContent);
   if (!backend.includes('WebGL2')) errors.push(`expected the WebGL2 renderer, got "${backend}"`);
-  await page.screenshot({ path: `${OUT}/embed-lobby.png` });
+  await softwareGl.screenshot(page, { path: `${OUT}/embed-lobby.png` });
 
   await page.click(`.seg >> text=${PLAYERS} 人`);
   await page.click('details.house-rules summary');
@@ -142,7 +145,7 @@ function serve() {
   }
 
   // ---- a whole game: build what we can, trade with the bank, end the turn ----
-  const stats = { settlements: 0, cities: 0, roads: 0, bankTrades: 0, discards: 0, robbers: 0, turns: 0, special: 0 };
+  const stats = { settlements: 0, cities: 0, roads: 0, bankTrades: 0, discards: 0, robbers: 0, turns: 0, special: 0, declined: 0 };
   let actedAt = -1;
   const deadline = Date.now() + (PLAYERS > 4 ? 900_000 : 480_000);
   try {
@@ -196,6 +199,15 @@ function serve() {
         }
         await page.click('text=确认弃牌');
         stats.discards++;
+      } else if (types.has('RespondTrade')) {
+        // An AI offers a trade on its turn and waits for every answer.
+        if (v.trade.responses[me] !== 'Pending') {
+          await page.waitForTimeout(120);
+          continue;
+        }
+        await page.waitForSelector('.incoming button');
+        await page.click('.incoming button:has-text("拒绝")');
+        stats.declined++;
       } else if (v.phase.type === 'MoveRobber') {
         await clickSpot('tile', [...new Set(acts.map((a) => a.value.tile))]);
         await page.waitForTimeout(150);
@@ -250,7 +262,7 @@ function serve() {
       await page.waitForTimeout(60);
     }
   } catch (e) {
-    await page.screenshot({ path: `${OUT}/embed-error.png` }).catch(() => {});
+    await softwareGl.screenshot(page, { path: `${OUT}/embed-error.png` }).catch(() => {});
     const s = await state().catch(() => null);
     console.error('failed in phase', JSON.stringify(s?.view.phase));
     throw e;
@@ -259,7 +271,7 @@ function serve() {
   const final = await state();
   if (final.view.winner === null) throw new Error('game did not finish in time');
   await page.waitForTimeout(800);
-  await page.screenshot({ path: `${OUT}/embed-gameover.png` });
+  await softwareGl.screenshot(page, { path: `${OUT}/embed-gameover.png` });
   console.log('winner:', final.view.winner, 'me:', final.view.me.seat, 'turn:', final.view.turn, 'points:', JSON.stringify(final.view.finalPoints));
   console.log('stats:', JSON.stringify(stats));
   if (PLAYERS > 4 && !stats.special) errors.push('never saw a special building phase');
@@ -278,7 +290,7 @@ function serve() {
   }
   await page.evaluate((n) => window.__isle.game().replay.seek(Math.floor(n / 2)), total);
   await page.waitForTimeout(300);
-  await page.screenshot({ path: `${OUT}/embed-replay.png` });
+  await softwareGl.screenshot(page, { path: `${OUT}/embed-replay.png` });
   console.log('replay:', total, 'actions');
 
   // ---- back in the lobby: no storage, so no local history, and no crash ----

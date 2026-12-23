@@ -7,7 +7,8 @@
 //   node web/e2e/online.cjs [screenshot-dir]
 //
 // Env: E2E_URL (default http://localhost:8080/), E2E_AI=困难 (bot level),
-// E2E_PLAYERS=2..6 (room size, default 3; 5-6 seats use the extended island).
+// E2E_PLAYERS=2..6 (room size, default 3; 5-6 seats use the extended island),
+// E2E_SOFTWARE_GL=1 on machines without a GPU (see software-gl.cjs).
 //
 // When the server has accounts (run it with --data-dir), the host registers,
 // logs out, fails and then succeeds to log in, keeps the login across a
@@ -23,6 +24,7 @@
 const { chromium } = require('playwright');
 const path = require('path');
 const fs = require('fs');
+const softwareGl = require('./software-gl.cjs');
 
 const OUT = process.argv[2] || path.join(__dirname, 'out');
 fs.mkdirSync(OUT, { recursive: true });
@@ -47,6 +49,7 @@ async function signIn(page, mode, username, password) {
 
 async function player(browser, name, errors) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await softwareGl.prepare(context);
   const page = await context.newPage();
   // `allow`: console errors expected right now (the browser logs every
   // 4xx response, e.g. the 401 of a deliberately wrong password).
@@ -142,7 +145,7 @@ async function step(p, other, shared) {
       await page.waitForSelector('.incoming button', { timeout: 3000 });
       if (!shared.offerShot) {
         shared.offerShot = true;
-        await page.screenshot({ path: `${OUT}/p2-incoming-offer.png` });
+        await softwareGl.screenshot(page, { path: `${OUT}/p2-incoming-offer.png` });
       }
       const accept = await page.$('.incoming button.primary:not([disabled])');
       if (accept) await accept.click({ timeout: 3000 });
@@ -213,7 +216,7 @@ async function step(p, other, shared) {
   // Online actions are confirmed asynchronously: wait for the server's update
   // (or give up quietly if the action was rejected) before deciding again.
   await page
-    .waitForFunction((before) => window.__isle?.game()?.legal().version !== before, s.legal.version, { timeout: 4000 })
+    .waitForFunction((before) => window.__isle?.game()?.legal().version !== before, s.legal.version, { timeout: 15000 })
     .catch(() => {});
   return true;
 }
@@ -249,14 +252,14 @@ async function playLoop(p, other, shared, deadline) {
         const back = await state(p.page);
         if (back.view.me.seat !== seat) throw new Error('rejoined a different seat');
         p.stats.reloads++;
-        await p.page.screenshot({ path: `${OUT}/p2-guest-after-reload.png` });
+        await softwareGl.screenshot(p.page, { path: `${OUT}/p2-guest-after-reload.png` });
       }
     }
     let more;
     try {
       more = await step(p, other, shared);
     } catch (e) {
-      await p.page.screenshot({ path: `${OUT}/p2-error-${p.name}.png` });
+      await softwareGl.screenshot(p.page, { path: `${OUT}/p2-error-${p.name}.png` });
       const s = await state(p.page);
       console.error(`${p.name} failed; phase`, JSON.stringify(s?.view.phase), 'current', s?.view.current, 'me', s?.view.me?.seat,
         'trade', JSON.stringify(s?.view.trade), 'legal', s?.legal.actions.map((a) => a.type).join(','));
@@ -298,7 +301,7 @@ async function playLoop(p, other, shared, deadline) {
     await host.page.click('.tabs >> text=联机对战');
     await host.page.waitForSelector('.account-bar');
     if (await host.page.$('input[aria-label="昵称"]')) errors.push('nickname field shown while signed in');
-    await host.page.screenshot({ path: `${OUT}/p2-host-signed-in.png` });
+    await softwareGl.screenshot(host.page, { path: `${OUT}/p2-host-signed-in.png` });
     console.log('accounts: registered, logged out and in, kept across reload as', username);
   } else {
     console.log('accounts: off on this server (run it with --data-dir to test them)');
@@ -318,7 +321,7 @@ async function playLoop(p, other, shared, deadline) {
   // Guest follows the invite link.
   await guest.page.goto(BASE + QUERY + `#/r/${roomId}`);
   await guest.page.waitForSelector('text=加入房间');
-  await guest.page.screenshot({ path: `${OUT}/p2-guest-join.png` });
+  await softwareGl.screenshot(guest.page, { path: `${OUT}/p2-guest-join.png` });
   const guestName = accounts ? `${username}_b` : 'Bob';
   if (accounts) {
     await signIn(guest.page, 'register', guestName, PASSWORD);
@@ -342,8 +345,8 @@ async function playLoop(p, other, shared, deadline) {
   await host.page.click('.room-mode >> text=排位');
   await guest.page.waitForFunction(() => document.querySelector('.room-mode .mode-tag')?.textContent === '排位赛');
   if (accounts && (await guest.page.$$eval('.seats li .tier', (els) => els.length)) !== 2) errors.push('seat ratings missing');
-  await host.page.screenshot({ path: `${OUT}/p2-room-host.png` });
-  await guest.page.screenshot({ path: `${OUT}/p2-room-guest.png` });
+  await softwareGl.screenshot(host.page, { path: `${OUT}/p2-room-host.png` });
+  await softwareGl.screenshot(guest.page, { path: `${OUT}/p2-room-guest.png` });
 
   await host.page.click('button:has-text("开始游戏")');
   for (const p of [host, guest]) await p.page.waitForFunction(() => window.__isle?.game()?.view(), null, { timeout: 30000 });
@@ -361,7 +364,7 @@ async function playLoop(p, other, shared, deadline) {
     if (seat !== 0) errors.push(`signed-in second device got seat ${seat}`);
     const badge = await guest.page.$('#seat-0 .verified');
     if (!badge) errors.push('signed-in player not marked in the game');
-    await phone.page.screenshot({ path: `${OUT}/p2-phone-seat.png` });
+    await softwareGl.screenshot(phone.page, { path: `${OUT}/p2-phone-seat.png` });
     await phone.context.close();
     console.log('accounts: second device got seat', seat);
   }
@@ -379,8 +382,8 @@ async function playLoop(p, other, shared, deadline) {
       const s = await state(host.page);
       if (s && s.view.turn >= 12) {
         midShot = true;
-        await host.page.screenshot({ path: `${OUT}/p2-midgame-host.png` });
-        await guest.page.screenshot({ path: `${OUT}/p2-midgame-guest.png` });
+        await softwareGl.screenshot(host.page, { path: `${OUT}/p2-midgame-host.png` });
+        await softwareGl.screenshot(guest.page, { path: `${OUT}/p2-midgame-guest.png` });
       }
       await sleep(500);
     }
@@ -390,8 +393,8 @@ async function playLoop(p, other, shared, deadline) {
   await shooter;
 
   await sleep(800);
-  await host.page.screenshot({ path: `${OUT}/p2-gameover-host.png` });
-  await guest.page.screenshot({ path: `${OUT}/p2-gameover-guest.png` });
+  await softwareGl.screenshot(host.page, { path: `${OUT}/p2-gameover-host.png` });
+  await softwareGl.screenshot(guest.page, { path: `${OUT}/p2-gameover-guest.png` });
   const [hs, gs] = [await state(host.page), await state(guest.page)];
   console.log('winner:', hs.view.winner, 'same for guest:', gs.view.winner === hs.view.winner, 'turns:', hs.view.turn);
   console.log('final points:', JSON.stringify(hs.view.finalPoints));
@@ -405,7 +408,7 @@ async function playLoop(p, other, shared, deadline) {
     }
     const rows = await host.page.$$eval('.rating-result li', (els) => els.map((li) => li.textContent));
     if (!rows.every((r) => /1000 → \d+[+-]\d+$/.test(r))) errors.push(`unexpected rating rows ${rows}`);
-    await host.page.screenshot({ path: `${OUT}/p2-rating.png` });
+    await softwareGl.screenshot(host.page, { path: `${OUT}/p2-rating.png` });
     console.log('ranking: rating changes', rows.join(' | '));
   }
 
@@ -426,7 +429,7 @@ async function playLoop(p, other, shared, deadline) {
   }
   await viewer.page.evaluate((n) => window.__isle.game().replay.seek(Math.floor(n / 2)), total);
   await sleep(300);
-  await viewer.page.screenshot({ path: `${OUT}/p2-replay-link.png` });
+  await softwareGl.screenshot(viewer.page, { path: `${OUT}/p2-replay-link.png` });
   console.log('replay:', hash, total, 'actions');
 
   if (accounts) {
@@ -439,7 +442,7 @@ async function playLoop(p, other, shared, deadline) {
     await host.page.waitForSelector('.profile-card .recent li', { timeout: 10000 });
     const card = await host.page.textContent('.profile-card');
     if (!card.includes('我的排位') || !card.includes('1 局') || !card.includes('定级赛还差 4 局')) errors.push(`unexpected standing: ${card}`);
-    await host.page.screenshot({ path: `${OUT}/p2-standing.png` });
+    await softwareGl.screenshot(host.page, { path: `${OUT}/p2-standing.png` });
     await host.page.click('.profile-card .recent a');
     await host.page.waitForSelector('.replay-bar', { timeout: 30000 });
     const id = await host.page.evaluate(() => location.hash);
