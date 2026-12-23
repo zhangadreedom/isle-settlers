@@ -7,6 +7,7 @@
 //! | `GET /api/session` | | 200 [`SessionInfo`] |
 //! | `DELETE /api/session` (log out) | | 204 |
 //! | `DELETE /api/sessions` (log out everywhere) | | 204 |
+//! | `POST /api/password` (change it, log out everywhere else) | [`PasswordChange`] | 200 [`SessionGrant`] |
 //!
 //! The session token goes in `Authorization: Bearer <token>`. Every failure
 //! answers with an [`ApiError`].
@@ -27,6 +28,21 @@ impl std::fmt::Debug for Credentials {
             .field("username", &self.username)
             .field("password", &"<redacted>")
             .finish()
+    }
+}
+
+/// Changing the password of the signed-in account. `Debug` hides both.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordChange {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+impl std::fmt::Debug for PasswordChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordChange(<redacted>)")
     }
 }
 
@@ -80,6 +96,8 @@ pub struct SessionInfo {
 /// without a data directory), `BadRequest` (400), `InvalidUsername` (400),
 /// `PasswordTooShort` (400), `PasswordTooLong` (400), `UsernameTaken` (409),
 /// `InvalidCredentials` (401, unknown user or wrong password),
+/// `AccountBanned` (403), `WrongPassword` (403, the current password given
+/// with a password change),
 /// `NotLoggedIn` (401, missing, expired or revoked token),
 /// `TooManyAttempts` (429, with `Retry-After`), `PlayerNotFound` (404),
 /// `Busy` (503) or `Internal` (500).
@@ -100,6 +118,11 @@ mod tests {
             password: "hunter2hunter2".into(),
         };
         assert!(!format!("{c:?}").contains("hunter2"));
+        let p = PasswordChange {
+            current_password: "hunter2hunter2".into(),
+            new_password: "hunter2hunter3".into(),
+        };
+        assert!(!format!("{p:?}").contains("hunter2"));
         let g = SessionGrant {
             account: AccountInfo {
                 username: "ann".into(),

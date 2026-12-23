@@ -99,6 +99,20 @@ CREATE INDEX match_players_account ON match_players(account_id);
 CREATE INDEX matches_finished ON matches(finished_at);
 ";
 
+/// Added after version 2 without raising the version: nothing in the tables
+/// above changed, so an older server still opens the database (it just does
+/// not know about bans and removed games).
+const SCHEMA_ADMIN: &str = "
+CREATE TABLE IF NOT EXISTS bans (
+    account_id INTEGER NOT NULL PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    banned_at  INTEGER NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS removed_matches (
+    id         TEXT    NOT NULL PRIMARY KEY,
+    removed_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+";
+
 #[derive(Debug)]
 pub enum AccountStoreError {
     InvalidConfig(String),
@@ -110,6 +124,8 @@ pub enum AccountStoreError {
     UsernameTaken,
     /// Unknown username or wrong password (deliberately indistinguishable).
     InvalidCredentials,
+    /// The right password for an account an administrator has banned.
+    AccountBanned,
     /// The OS random number generator failed.
     Rng,
     /// The database file or its contents are damaged.
@@ -135,6 +151,7 @@ impl fmt::Display for AccountStoreError {
             }
             AccountStoreError::UsernameTaken => write!(f, "username is already taken"),
             AccountStoreError::InvalidCredentials => write!(f, "invalid username or password"),
+            AccountStoreError::AccountBanned => write!(f, "account is banned"),
             AccountStoreError::Rng => write!(f, "OS randomness unavailable"),
             AccountStoreError::Corrupt(m) => write!(f, "account storage is corrupted: {m}"),
             AccountStoreError::Incompatible(m) => write!(f, "incompatible account storage: {m}"),
@@ -320,14 +337,8 @@ impl AccountStore {
     ) -> Result<Account, AccountStoreError> {
         let username =
             accounts::normalize_username(username).map_err(AccountStoreError::InvalidUsername)?;
-        if password.len() < MIN_PASSWORD_LEN {
-            return Err(AccountStoreError::PasswordTooShort);
-        }
-        if password.len() > MAX_PASSWORD_LEN {
-            return Err(AccountStoreError::PasswordTooLong);
-        }
         // Hash before taking the lock: Argon2 is deliberately slow.
-        let hash = (self.hasher)(password)?;
+        let hash = self.hash_new_password(password)?;
         let conn = self.lock();
         match conn.execute(
             "INSERT INTO accounts (username, password_hash, created_at) VALUES (?1, ?2, ?3)",
@@ -352,7 +363,69 @@ impl AccountStore {
     ) -> Result<NewSession, AccountStoreError> {
         let now = now_secs();
         let account = self.register_at(username, password, now)?;
-        self.create_session_at(account, now)
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let new = self.insert_session(&tx, account, now)?;
+        tx.commit()?;
+        Ok(new)
+    }
+
+    /// Checks the length rules and hashes.
+    fn hash_new_password(&self, password: &str) -> Result<String, AccountStoreError> {
+        if password.len() < MIN_PASSWORD_LEN {
+            return Err(AccountStoreError::PasswordTooShort);
+        }
+        if password.len() > MAX_PASSWORD_LEN {
+            return Err(AccountStoreError::PasswordTooLong);
+        }
+        Ok((self.hasher)(password)?)
+    }
+
+    /// Replaces the password of `account` after checking the current one,
+    /// ends every session of the account and starts a new one.
+    pub fn change_password(
+        &self,
+        account: Account,
+        current: &str,
+        new: &str,
+    ) -> Result<NewSession, AccountStoreError> {
+        let (account, old_hash) = self
+            .lookup(&account.username)?
+            .filter(|(found, _)| found.id == account.id)
+            .ok_or(AccountStoreError::InvalidCredentials)?;
+        if !self.verify(&account, current, &old_hash)? {
+            return Err(AccountStoreError::InvalidCredentials);
+        }
+        let hash = self.hash_new_password(new)?;
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_still_current(&tx, account.id, &old_hash)?;
+        replace_password(&tx, account.id, &hash)?;
+        let session = self.insert_session(&tx, account, now_secs())?;
+        tx.commit()?;
+        Ok(session)
+    }
+
+    /// Sets a password without knowing the current one (for administrators)
+    /// and ends every session of the account.
+    pub fn reset_password(&self, account_id: i64, new: &str) -> Result<(), AccountStoreError> {
+        let hash = self.hash_new_password(new)?;
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        replace_password(&tx, account_id, &hash)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn verify(
+        &self,
+        account: &Account,
+        password: &str,
+        hash: &str,
+    ) -> Result<bool, AccountStoreError> {
+        accounts::verify_password(password, hash).map_err(|e| {
+            AccountStoreError::Corrupt(format!("password hash of account {}: {e}", account.id))
+        })
     }
 
     /// The account with this (case-insensitive) username, if any.
@@ -412,17 +485,19 @@ impl AccountStore {
             self.burn_dummy_verify(password);
             return Err(AccountStoreError::InvalidCredentials);
         };
-        match accounts::verify_password(password, &hash) {
-            Ok(true) => {}
-            Ok(false) => return Err(AccountStoreError::InvalidCredentials),
-            Err(e) => {
-                return Err(AccountStoreError::Corrupt(format!(
-                    "password hash of account {}: {e}",
-                    account.id
-                )));
-            }
+        if !self.verify(&account, password, &hash)? {
+            return Err(AccountStoreError::InvalidCredentials);
         }
-        self.create_session_at(account, now)
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // The password may have changed while the old one was being checked.
+        check_still_current(&tx, account.id, &hash)?;
+        if is_banned(&tx, account.id)? {
+            return Err(AccountStoreError::AccountBanned);
+        }
+        let new = self.insert_session(&tx, account, now)?;
+        tx.commit()?;
+        Ok(new)
     }
 
     fn burn_dummy_verify(&self, password: &str) {
@@ -434,8 +509,9 @@ impl AccountStore {
         }
     }
 
-    fn create_session_at(
+    fn insert_session(
         &self,
+        tx: &Connection,
         account: Account,
         now: i64,
     ) -> Result<NewSession, AccountStoreError> {
@@ -445,15 +521,12 @@ impl AccountStore {
         let expires_at = now
             .checked_add(self.ttl_secs)
             .ok_or_else(|| AccountStoreError::InvalidConfig("clock out of range".into()))?;
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
         tx.execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now])?;
         tx.execute(
             "INSERT INTO sessions (token_hash, account_id, created_at, expires_at)
              VALUES (?1, ?2, ?3, ?4)",
             params![&token_hash[..], account.id, now, expires_at],
         )?;
-        tx.commit()?;
         Ok(NewSession {
             token: SessionToken(to_hex(&raw)),
             session: Session {
@@ -483,7 +556,8 @@ impl AccountStore {
             .query_row(
                 "SELECT s.expires_at, a.id, a.username, a.created_at
                  FROM sessions s JOIN accounts a ON a.id = s.account_id
-                 WHERE s.token_hash = ?1",
+                 WHERE s.token_hash = ?1
+                   AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.account_id = a.id)",
                 params![&token_hash[..]],
                 |r| {
                     Ok((
@@ -547,6 +621,45 @@ impl AccountStore {
             .lock()
             .execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now])?)
     }
+}
+
+/// Stores a new password hash and ends the account's sessions.
+fn replace_password(tx: &Connection, account_id: i64, hash: &str) -> Result<(), AccountStoreError> {
+    tx.execute(
+        "UPDATE accounts SET password_hash = ?2 WHERE id = ?1",
+        params![account_id, hash],
+    )?;
+    tx.execute(
+        "DELETE FROM sessions WHERE account_id = ?1",
+        params![account_id],
+    )?;
+    Ok(())
+}
+
+/// Fails unless `hash` is still the account's password hash.
+fn check_still_current(
+    tx: &Connection,
+    account_id: i64,
+    hash: &str,
+) -> Result<(), AccountStoreError> {
+    let current: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND password_hash = ?2)",
+        params![account_id, hash],
+        |r| r.get(0),
+    )?;
+    if current {
+        Ok(())
+    } else {
+        Err(AccountStoreError::InvalidCredentials)
+    }
+}
+
+pub(crate) fn is_banned(conn: &Connection, account_id: i64) -> Result<bool, AccountStoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM bans WHERE account_id = ?1)",
+        params![account_id],
+        |r| r.get(0),
+    )?)
 }
 
 pub(crate) fn now_secs() -> i64 {
@@ -640,6 +753,7 @@ fn prepare_database(conn: &mut Connection) -> Result<(), AccountStoreError> {
             ));
         }
     }
+    conn.execute_batch(SCHEMA_ADMIN)?;
     verify_schema(conn)
 }
 
@@ -665,6 +779,8 @@ fn verify_schema(conn: &Connection) -> Result<(), AccountStoreError> {
         "SELECT account_id, mu, sigma, games, wins, updated_at FROM ratings LIMIT 0",
         "SELECT id, finished_at, seats FROM matches LIMIT 0",
         "SELECT match_id, account_id, seat, place, points, before, after FROM match_players LIMIT 0",
+        "SELECT account_id, banned_at FROM bans LIMIT 0",
+        "SELECT id, removed_at FROM removed_matches LIMIT 0",
     ] {
         conn.prepare(sql)
             .map_err(|e| AccountStoreError::Corrupt(format!("schema mismatch: {e}")))?;
@@ -672,7 +788,7 @@ fn verify_schema(conn: &Connection) -> Result<(), AccountStoreError> {
     Ok(())
 }
 
-fn is_unique_violation(e: &rusqlite::Error) -> bool {
+pub(crate) fn is_unique_violation(e: &rusqlite::Error) -> bool {
     matches!(
         e,
         rusqlite::Error::SqliteFailure(f, _)

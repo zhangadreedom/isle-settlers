@@ -12,7 +12,7 @@
 //
 // When the server has accounts (run it with --data-dir), the host registers,
 // logs out, fails and then succeeds to log in, keeps the login across a
-// reload and plays signed in; a fresh browser ("phone") signs in on the
+// reload, changes the password and plays signed in; a fresh browser ("phone") signs in on the
 // invite page and gets the host's seat back mid-game. The guest registers on
 // the invite page, so the game is ranked: the host switches the room to
 // casual and back, both see their rating changes at the end, and the host
@@ -37,6 +37,7 @@ const SEA = process.env.E2E_SCENARIO === 'archipelago';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const PASSWORD = 'e2e password 12345';
+const NEW_PASSWORD = 'e2e password 67890';
 
 /** Fills and submits the login / registration form. */
 async function signIn(page, mode, username, password) {
@@ -45,6 +46,20 @@ async function signIn(page, mode, username, password) {
   await page.fill('.account-form input[name=username]', username);
   await page.fill('.account-form input[name=password]', password);
   await page.click('.account-form button.primary');
+}
+
+/** Changes the password in the account bar; returns the error shown, or null. */
+async function changePassword(page, current, next, again = next) {
+  if (!(await page.$('.account-bar form'))) await page.click('.account-bar >> text=修改密码');
+  await page.fill('.account-bar input[name=current-password]', current);
+  await page.fill('.account-bar input[name=new-password]', next);
+  await page.fill('.account-bar input[name=new-password-again]', again);
+  const old = await page.$('.account-bar .form-error');
+  await page.click('.account-bar form button.primary');
+  // An earlier message goes away before the answer arrives.
+  if (old) await old.waitForElementState('hidden').catch(() => {});
+  await page.waitForSelector('.account-bar .form-error, .account-bar .form-done');
+  return (await page.$('.account-bar .form-done')) ? null : page.textContent('.account-bar .form-error');
 }
 
 async function player(browser, name, errors) {
@@ -300,9 +315,23 @@ async function playLoop(p, other, shared, deadline) {
     await host.page.waitForFunction(() => !document.querySelector('.lobby button.primary')?.disabled);
     await host.page.click('.tabs >> text=联机对战');
     await host.page.waitForSelector('.account-bar');
+    const mismatch = await changePassword(host.page, PASSWORD, NEW_PASSWORD, PASSWORD);
+    if (!mismatch?.includes('不一样')) errors.push(`mistyped new password: ${mismatch}`);
+    host.allow = /status of 403/;
+    const refused = await changePassword(host.page, 'not the password', NEW_PASSWORD);
+    host.allow = null;
+    if (!refused?.includes('当前密码不对')) errors.push(`wrong current password: ${refused}`);
+    await softwareGl.screenshot(host.page, { path: `${OUT}/p2-change-password.png` });
+    const failed = await changePassword(host.page, PASSWORD, NEW_PASSWORD);
+    if (failed) errors.push(`could not change the password: ${failed}`);
+    // This device stays signed in, with its new session.
+    await host.page.reload();
+    await host.page.waitForFunction(() => !document.querySelector('.lobby button.primary')?.disabled);
+    await host.page.click('.tabs >> text=联机对战');
+    await host.page.waitForSelector('.account-bar');
     if (await host.page.$('input[aria-label="昵称"]')) errors.push('nickname field shown while signed in');
     await softwareGl.screenshot(host.page, { path: `${OUT}/p2-host-signed-in.png` });
-    console.log('accounts: registered, logged out and in, kept across reload as', username);
+    console.log('accounts: registered, logged out and in, kept across reload, password changed as', username);
   } else {
     console.log('accounts: off on this server (run it with --data-dir to test them)');
     await host.page.fill('input[aria-label="昵称"]', 'Alice');
@@ -356,7 +385,7 @@ async function playLoop(p, other, shared, deadline) {
     const phone = await player(browser, 'phone', errors);
     await phone.page.goto(BASE + QUERY + `#/r/${roomId}`);
     await phone.page.waitForSelector('text=加入房间');
-    await signIn(phone.page, 'login', username, PASSWORD);
+    await signIn(phone.page, 'login', username, NEW_PASSWORD);
     await phone.page.waitForSelector(`text=以账号 ${username} 的身份加入`);
     await phone.page.click('button[type="submit"] >> text=加入');
     await phone.page.waitForFunction(() => window.__isle?.game()?.view(), null, { timeout: 30000 });

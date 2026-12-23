@@ -11,25 +11,28 @@
 //! Also serves the public ranking pages: `GET /api/leaderboard` and
 //! `GET /api/players/{username}`.
 
-use std::collections::HashMap;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, Path, RawQuery, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::extract::{Path, RawQuery, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use isle_proto::account::{AccountInfo, ApiError, Credentials, SessionGrant, SessionInfo};
+use isle_proto::account::{
+    AccountInfo, ApiError, Credentials, PasswordChange, SessionGrant, SessionInfo,
+};
 use isle_proto::ranking::{RatingChange, SeatRating};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
 use crate::account_store::{
     Account, AccountStore, AccountStoreConfig, AccountStoreError, NewSession, Session,
 };
+use crate::limit::{Rate, RateLimiter};
 use crate::ranking::MatchEntry;
 use crate::store::SeatAccount;
 use crate::{AppState, ServerConfig};
@@ -38,15 +41,12 @@ use crate::{AppState, ServerConfig};
 const MAX_BODY: usize = 4 * 1024;
 /// How long a request waits for a hashing slot before giving up with `Busy`.
 const HASH_WAIT: Duration = Duration::from_secs(10);
-/// Rate-limit buckets kept before idle ones are dropped.
-const MAX_BUCKETS: usize = 4096;
 
 /// The account service behind the routes and the WebSocket handshake.
 pub struct Accounts {
     store: Arc<AccountStore>,
     hashing: Arc<Semaphore>,
     limiter: RateLimiter,
-    ip_header: Option<HeaderName>,
     placement_games: u32,
 }
 
@@ -63,12 +63,6 @@ impl Accounts {
         let Some(dir) = config.data_dir.as_ref().filter(|_| config.accounts) else {
             return Ok(None);
         };
-        let ip_header = config
-            .client_ip_header
-            .as_deref()
-            .map(HeaderName::try_from)
-            .transpose()
-            .map_err(|e| format!("bad client IP header name: {e}"))?;
         let store = AccountStore::open_with(
             dir,
             AccountStoreConfig {
@@ -80,8 +74,10 @@ impl Accounts {
         Ok(Some(Accounts {
             store: Arc::new(store),
             hashing: Arc::new(Semaphore::new(slots)),
-            limiter: RateLimiter::new(config.auth_burst, config.auth_refill),
-            ip_header,
+            limiter: RateLimiter::new(Rate {
+                burst: config.auth_burst,
+                refill: config.auth_refill,
+            }),
             placement_games: config.placement_games,
         }))
     }
@@ -184,9 +180,9 @@ impl Accounts {
         .await
     }
 
-    /// Spends one register / login attempt of the client's address.
-    fn limit(&self, req: &Request) -> Result<(), Fail> {
-        let ip = self.client_ip(req);
+    /// Spends one attempt (register, log in, change the password) of the
+    /// client's address.
+    fn limit(&self, ip: IpAddr) -> Result<(), Fail> {
         self.limiter
             .take(ip, Instant::now())
             .map_err(|retry_after| Fail {
@@ -195,31 +191,6 @@ impl Accounts {
                 retry_after: Some(retry_after),
             })
     }
-
-    /// The peer address, or with a configured header (set by a trusted
-    /// reverse proxy, e.g. `X-Forwarded-For`) the last address in it.
-    fn client_ip(&self, req: &Request) -> IpAddr {
-        if let Some(name) = &self.ip_header
-            && let Some(ip) = req
-                .headers()
-                .get_all(name)
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .flat_map(|v| v.split(','))
-                .filter_map(|s| {
-                    let s = s.trim();
-                    s.parse::<IpAddr>()
-                        .ok()
-                        .or_else(|| s.parse::<SocketAddr>().ok().map(|a| a.ip()))
-                })
-                .next_back()
-        {
-            return ip;
-        }
-        req.extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .map_or(IpAddr::from([0, 0, 0, 0]), |c| c.0.ip())
-    }
 }
 
 pub fn routes() -> Router<AppState> {
@@ -227,6 +198,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/accounts", post(register))
         .route("/api/sessions", post(login).delete(logout_all))
         .route("/api/session", get(current).delete(logout))
+        .route("/api/password", post(change_password))
         .route("/api/leaderboard", get(leaderboard))
         .route("/api/players/{username}", get(profile))
 }
@@ -276,8 +248,8 @@ async fn profile(
 /// `POST /api/accounts`: create an account and log it in.
 async fn register(State(state): State<AppState>, req: Request) -> Result<Response, Fail> {
     let accounts = enabled(&state)?;
-    accounts.limit(&req)?;
-    let c = credentials(req).await?;
+    accounts.limit(client_ip(&state, &req))?;
+    let c: Credentials = body(req).await?;
     let new = accounts
         .hashing(move |store| store.register_session(&c.username, &c.password))
         .await?;
@@ -288,11 +260,32 @@ async fn register(State(state): State<AppState>, req: Request) -> Result<Respons
 /// `POST /api/sessions`: log in.
 async fn login(State(state): State<AppState>, req: Request) -> Result<Response, Fail> {
     let accounts = enabled(&state)?;
-    accounts.limit(&req)?;
-    let c = credentials(req).await?;
+    accounts.limit(client_ip(&state, &req))?;
+    let c: Credentials = body(req).await?;
     let new = accounts
         .hashing(move |store| store.login(&c.username, &c.password))
         .await?;
+    Ok(json(StatusCode::OK, &grant(new)))
+}
+
+/// `POST /api/password`: change the password. Needs the current one even
+/// with a valid token, ends all sessions and answers with a new one.
+async fn change_password(State(state): State<AppState>, req: Request) -> Result<Response, Fail> {
+    let session = valid_session(&state, req.headers()).await?;
+    let accounts = enabled(&state)?;
+    accounts.limit(client_ip(&state, &req))?;
+    let c: PasswordChange = body(req).await?;
+    let id = session.account.id;
+    let new = accounts
+        .hashing(move |store| {
+            store.change_password(session.account, &c.current_password, &c.new_password)
+        })
+        .await
+        .map_err(|e| match e.code {
+            "InvalidCredentials" => Fail::new(StatusCode::FORBIDDEN, "WrongPassword"),
+            _ => e,
+        })?;
+    tracing::info!(account = id, "password changed");
     Ok(json(StatusCode::OK, &grant(new)))
 }
 
@@ -327,6 +320,10 @@ async fn logout_all(State(state): State<AppState>, headers: HeaderMap) -> Result
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+fn client_ip(state: &AppState, req: &Request) -> IpAddr {
+    state.clients.ip_of(req.headers(), req.extensions())
+}
+
 fn enabled(state: &AppState) -> Result<&Arc<Accounts>, Fail> {
     state.accounts.as_ref().ok_or(Fail::new(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -352,7 +349,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<String> {
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()).then(|| token.to_owned())
 }
 
-async fn credentials(req: Request) -> Result<Credentials, Fail> {
+async fn body<T: DeserializeOwned>(req: Request) -> Result<T, Fail> {
     let bad = Fail::new(StatusCode::BAD_REQUEST, "BadRequest");
     let body = axum::body::to_bytes(req.into_body(), MAX_BODY)
         .await
@@ -410,6 +407,7 @@ impl Fail {
             E::PasswordTooLong => Fail::new(StatusCode::BAD_REQUEST, "PasswordTooLong"),
             E::UsernameTaken => Fail::new(StatusCode::CONFLICT, "UsernameTaken"),
             E::InvalidCredentials => Fail::new(StatusCode::UNAUTHORIZED, "InvalidCredentials"),
+            E::AccountBanned => Fail::new(StatusCode::FORBIDDEN, "AccountBanned"),
             other => {
                 tracing::error!("account store: {other}");
                 Fail::new(StatusCode::INTERNAL_SERVER_ERROR, "Internal")
@@ -434,133 +432,9 @@ impl IntoResponse for Fail {
     }
 }
 
-/// Token buckets per client address: `burst` attempts, refilled one per
-/// `refill`. A burst of 0 turns limiting off.
-struct RateLimiter {
-    burst: f64,
-    refill: Duration,
-    buckets: Mutex<HashMap<IpAddr, Bucket>>,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Bucket {
-    tokens: f64,
-    at: Instant,
-}
-
-impl RateLimiter {
-    fn new(burst: u32, refill: Duration) -> RateLimiter {
-        RateLimiter {
-            burst: f64::from(burst),
-            refill,
-            buckets: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn level(&self, b: Bucket, now: Instant) -> f64 {
-        if self.refill.is_zero() {
-            return self.burst;
-        }
-        let regained = now.duration_since(b.at).as_secs_f64() / self.refill.as_secs_f64();
-        (b.tokens + regained).min(self.burst)
-    }
-
-    /// Takes one attempt for `ip`; when none is left, returns the seconds
-    /// until the next one.
-    fn take(&self, ip: IpAddr, now: Instant) -> Result<(), u64> {
-        if self.burst == 0.0 {
-            return Ok(());
-        }
-        let key = bucket_key(ip);
-        let mut map = self.buckets.lock().unwrap_or_else(PoisonError::into_inner);
-        if map.len() >= MAX_BUCKETS && !map.contains_key(&key) {
-            // Full buckets carry no information.
-            map.retain(|_, b| self.level(*b, now) < self.burst);
-            if map.len() >= 4 * MAX_BUCKETS {
-                map.clear();
-            }
-        }
-        let b = map.entry(key).or_insert(Bucket {
-            tokens: self.burst,
-            at: now,
-        });
-        let tokens = self.level(*b, now);
-        if tokens >= 1.0 {
-            *b = Bucket {
-                tokens: tokens - 1.0,
-                at: now,
-            };
-            Ok(())
-        } else {
-            *b = Bucket { tokens, at: now };
-            let wait = (1.0 - tokens) * self.refill.as_secs_f64();
-            Err(wait.ceil().max(1.0) as u64)
-        }
-    }
-}
-
-/// IPv4 addresses count individually; IPv6 per /64, which one subscriber
-/// usually holds whole.
-fn bucket_key(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V4(_) => ip,
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => IpAddr::V4(v4),
-            None => {
-                let s = v6.segments();
-                IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
-            }
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn buckets_refill_over_time() {
-        let limiter = RateLimiter::new(3, Duration::from_secs(10));
-        let ip: IpAddr = "203.0.113.7".parse().unwrap();
-        let t0 = Instant::now();
-        for _ in 0..3 {
-            assert_eq!(limiter.take(ip, t0), Ok(()));
-        }
-        assert_eq!(limiter.take(ip, t0), Err(10));
-        assert_eq!(limiter.take(ip, t0 + Duration::from_secs(4)), Err(6));
-        assert_eq!(limiter.take(ip, t0 + Duration::from_secs(11)), Ok(()));
-        // Other addresses are unaffected.
-        assert_eq!(limiter.take("203.0.113.8".parse().unwrap(), t0), Ok(()));
-    }
-
-    #[test]
-    fn ipv6_is_limited_per_slash_64() {
-        let limiter = RateLimiter::new(1, Duration::from_secs(60));
-        let t0 = Instant::now();
-        assert_eq!(limiter.take("2001:db8:1:2::1".parse().unwrap(), t0), Ok(()));
-        assert!(
-            limiter
-                .take("2001:db8:1:2:ffff::9".parse().unwrap(), t0)
-                .is_err()
-        );
-        assert_eq!(limiter.take("2001:db8:1:3::1".parse().unwrap(), t0), Ok(()));
-        // IPv4-mapped addresses share the IPv4 bucket.
-        assert_eq!(limiter.take("198.51.100.1".parse().unwrap(), t0), Ok(()));
-        assert!(
-            limiter
-                .take("::ffff:198.51.100.1".parse().unwrap(), t0)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn zero_burst_disables_limiting() {
-        let limiter = RateLimiter::new(0, Duration::from_secs(60));
-        let t0 = Instant::now();
-        for _ in 0..100 {
-            assert_eq!(limiter.take(IpAddr::from([127, 0, 0, 1]), t0), Ok(()));
-        }
-    }
 
     #[test]
     fn bearer_tokens_are_parsed() {

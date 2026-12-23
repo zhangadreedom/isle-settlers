@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
 use crate::auth::Accounts;
+use crate::limit::Bucket;
 use crate::ranking::MatchEntry;
 use crate::registry::Registry;
 use crate::store::{ReplayArchive, RoomRecord, SeatAccount, SeatRecord, Store};
@@ -130,6 +131,20 @@ struct Seat {
     kind: SeatKind,
     connections: u32,
     disconnected_at: Option<Instant>,
+    /// What this seat may still send, over all its connections.
+    allowance: Option<Bucket>,
+}
+
+/// Whether `seat` may answer the open offer with `accept`. Declining is
+/// final and accepting can be taken back once, as in the web client. The
+/// rules allow any number of answers, and must keep doing so: saved games
+/// are rebuilt from their action log.
+fn may_answer(state: &GameState, seat: u8, accept: bool) -> bool {
+    match state.trade.map(|offer| offer.responses[seat as usize]) {
+        Some(TradeResponse::Accepted) => !accept,
+        Some(TradeResponse::Rejected) => false,
+        Some(TradeResponse::Pending) | None => true,
+    }
 }
 
 struct Conn {
@@ -253,6 +268,7 @@ impl Room {
                 kind: SeatKind::Open,
                 connections: 0,
                 disconnected_at: None,
+                allowance: None,
             })
             .collect();
         seats[0].kind = SeatKind::Human {
@@ -322,6 +338,7 @@ impl Room {
                 kind: SeatKind::Open,
                 connections: 0,
                 disconnected_at: None,
+                allowance: None,
             })
             .collect();
         let (summary_tx, _) = watch::channel(None);
@@ -391,6 +408,7 @@ impl Room {
                     kind,
                     connections: 0,
                     disconnected_at,
+                    allowance: None,
                 }
             })
             .collect();
@@ -870,6 +888,17 @@ impl Room {
 
     fn on_msg(&mut self, conn: ConnId, msg: ClientMsg, now: Instant) -> Result<(), String> {
         let seat = self.conns.get(&conn).ok_or("BadMessage")?.seat;
+        // Chat has its own limit.
+        if let Some(s) = seat
+            && !matches!(msg, ClientMsg::Chat { .. } | ClientMsg::QuickChat { .. })
+        {
+            let rate = self.config.action_rate;
+            self.seats[s as usize]
+                .allowance
+                .get_or_insert_with(|| Bucket::full(rate, now))
+                .take(rate, now)
+                .map_err(|_| "TooFast")?;
+        }
         match msg {
             ClientMsg::Create { .. } | ClientMsg::Join { .. } => Err("BadMessage".into()),
 
@@ -878,6 +907,12 @@ impl Room {
                 // against the current state, which is authoritative.
                 let seat = seat.ok_or("Spectator")?;
                 let game = self.game.as_mut().ok_or("NotStarted")?;
+                if let Action::RespondTrade { accept } = action
+                    && seat != game.state.current
+                    && !may_answer(&game.state, seat, accept)
+                {
+                    return Err("AlreadyAnswered".into());
+                }
                 let mut events = Vec::new();
                 game.state
                     .apply_with(seat, action, &mut events)
@@ -1437,6 +1472,10 @@ impl Room {
         let mut actions = Vec::new();
         if let Some(seat) = viewer {
             game.state.legal_actions(seat, &mut actions);
+            actions.retain(|a| match *a {
+                Action::RespondTrade { accept } => may_answer(&game.state, seat, accept),
+                _ => true,
+            });
         }
         LegalActions {
             version: game.version(),

@@ -115,7 +115,7 @@ function serverUrl(): string {
 }
 
 /** Errors during the handshake that retrying cannot fix. */
-const FATAL = new Set(['RoomNotFound', 'TooManyRooms', 'BadMessage', 'SessionExpired', 'AccountsDisabled']);
+const FATAL = new Set(['RoomNotFound', 'TooManyRooms', 'TooManyNewRooms', 'BadMessage', 'SessionExpired', 'AccountsDisabled']);
 
 export function createConnection(hello: Hello) {
   const [status, setStatus] = createSignal<ConnStatus>('connecting');

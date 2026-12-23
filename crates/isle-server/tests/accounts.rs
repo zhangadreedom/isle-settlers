@@ -214,6 +214,69 @@ async fn register_log_in_and_log_out() {
 }
 
 #[tokio::test]
+async fn changing_the_password_logs_other_devices_out() {
+    let dir = temp_dir("accounts-password");
+    let server = Server::start(accounts_config(dir.clone())).await;
+    let addr = server.addr;
+    let here = register(addr, "ann").await;
+    let phone = login(addr, "ann", PW).await.1["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ben = register(addr, "ben").await;
+    let new = "a brand new password";
+    let change = |token: Option<String>, current: &'static str, new: &'static str| async move {
+        let body = json!({ "currentPassword": current, "newPassword": new });
+        let (status, _, body) =
+            call(addr, "POST", "/api/password", token.as_deref(), Some(body)).await;
+        (status, body)
+    };
+
+    for (token, current, new, want_status, want_error) in [
+        (None, PW, new, 401, "NotLoggedIn"),
+        (Some(here.clone()), "not my password", new, 403, "WrongPassword"),
+        (Some(here.clone()), "", new, 403, "WrongPassword"),
+        (Some(here.clone()), PW, "too short", 400, "PasswordTooShort"),
+    ] {
+        let (status, body) = change(token, current, new).await;
+        assert_eq!((status, body["error"].as_str()), (want_status, Some(want_error)));
+    }
+    // Nothing changed so far.
+    let (status, _, _) = call(addr, "GET", "/api/session", Some(&phone), None).await;
+    assert_eq!(status, 200);
+
+    let (status, body) = change(Some(here.clone()), PW, new).await;
+    assert_eq!((status, body["account"]["username"].as_str()), (200, Some("ann")));
+    let fresh = body["token"].as_str().unwrap().to_owned();
+    for (token, want) in [(&fresh, 200), (&here, 401), (&phone, 401), (&ben, 200)] {
+        let (status, _, _) = call(addr, "GET", "/api/session", Some(token), None).await;
+        assert_eq!(status, want);
+    }
+    assert_eq!(login(addr, "ann", PW).await.0, 401);
+    assert_eq!(login(addr, "ann", new).await.0, 200);
+    // An old login cannot take a seat either.
+    let old = Client::create_as(addr, 3, "Ann", Some(&phone)).await;
+    assert_eq!(old.errors, ["SessionExpired"]);
+    server.stop().await;
+
+    // Guessing the current password draws from the login budget.
+    let server = Server::start(ServerConfig {
+        auth_burst: 2,
+        auth_refill: Duration::from_secs(60),
+        ..accounts_config(dir.clone())
+    })
+    .await;
+    let mut statuses = Vec::new();
+    for _ in 0..3 {
+        let body = json!({ "currentPassword": "a wrong guess", "newPassword": PW });
+        statuses.push(call(server.addr, "POST", "/api/password", Some(&fresh), Some(body)).await.0);
+    }
+    assert_eq!(statuses, [403, 403, 429]);
+    server.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn login_attempts_are_rate_limited() {
     let dir = temp_dir("accounts-limit");
     let config = ServerConfig {

@@ -406,6 +406,8 @@ export type ReplayAnalysis = { winSeries: Array<WinProbPoint>, turningPoints: Ar
 
 export type Credentials = { username: string, password: string, };
 
+export type PasswordChange = { currentPassword: string, newPassword: string, };
+
 export type AccountInfo = { 
 /**
  * Canonical (lowercase) username, also the player's name in rooms.
