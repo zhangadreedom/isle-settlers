@@ -8,7 +8,7 @@
 //    or in single-file `dist-embed` builds)
 
 import * as THREE from 'three/webgpu';
-import type { BoardTheme } from './BoardRenderer';
+import type { BoardTheme } from './types';
 import { PLAYER_COLORS, RESOURCE_COLORS } from './palette';
 
 export interface TabletopState {

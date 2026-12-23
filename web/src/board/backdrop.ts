@@ -8,7 +8,7 @@
 //    when playing on tabletop (`walnut` / `chart`) backdrops.
 
 import * as THREE from 'three/webgpu';
-import type { BoardTheme } from './BoardRenderer';
+import type { BoardTheme } from './types';
 
 export type BoardBackdrop = 'walnut' | 'chart' | 'archipelago' | 'horizon';
 
