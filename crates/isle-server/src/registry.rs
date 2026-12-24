@@ -1,15 +1,18 @@
 //! Directory of live rooms. Each room is an actor reached through a channel.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, Weak};
 
 use isle_proto::net::{BotLevel, HouseRules, MatchmakeRequest, MatchmakeResponse, PublicRoomSummary};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 
 use crate::ServerConfig;
 use crate::auth::Accounts;
 use crate::daily::DailyArchive;
 use crate::ids;
+use crate::limit::RateLimiter;
 use crate::room::{Attached, Outbox, Room, RoomCmd, RoomMatchMeta, RoomOptions};
 use crate::store::{ReplayArchive, SeatAccount, Store};
 
@@ -28,6 +31,7 @@ pub struct Registry {
     replays: Arc<ReplayArchive>,
     daily: Arc<DailyArchive>,
     rooms: Mutex<HashMap<String, RoomEntry>>,
+    new_rooms: RateLimiter,
     me: Weak<Registry>,
 }
 
@@ -37,7 +41,9 @@ impl Registry {
         let store = config.data_dir.as_ref().map(|d| Store::open(d.clone()));
         let replays = Arc::new(ReplayArchive::new(config.data_dir.as_deref()));
         let daily = Arc::new(DailyArchive::new(config.data_dir.as_deref()));
+        let new_rooms = RateLimiter::new(config.room_rate);
         let registry = Arc::new_cyclic(|me| Registry {
+            new_rooms,
             config,
             accounts,
             store,
@@ -138,8 +144,13 @@ impl Registry {
     }
 
     /// Finds an open public room matching `(scenario, players, ranked)` with
-    /// at least one `Open` seat, or creates a fresh public waiting room.
-    pub fn matchmake(&self, req: MatchmakeRequest) -> Result<MatchmakeResponse, String> {
+    /// at least one `Open` seat, or creates a fresh public waiting room (which
+    /// counts towards the new rooms of the client's address `ip`).
+    pub fn matchmake(
+        &self,
+        req: MatchmakeRequest,
+        ip: IpAddr,
+    ) -> Result<MatchmakeResponse, String> {
         if !(2..=req.scenario.max_players()).contains(&req.players) {
             return Err("BadMessage".into());
         }
@@ -165,6 +176,7 @@ impl Registry {
                 created: false,
             });
         }
+        self.limit_new_rooms(ip)?;
         let room_id = self.create_waiting_room_locked(
             &mut rooms,
             RoomOptions {
@@ -182,9 +194,18 @@ impl Registry {
         })
     }
 
-    /// Creates a room and attaches the creator to seat 0.
+    /// Spends one new room of the client's address.
+    fn limit_new_rooms(&self, ip: IpAddr) -> Result<(), String> {
+        self.new_rooms
+            .take(ip, Instant::now())
+            .map_err(|_| "TooManyNewRooms".into())
+    }
+
+    /// Creates a room for a client at address `ip` and attaches the creator
+    /// to seat 0.
     pub(crate) async fn create(
         &self,
+        ip: IpAddr,
         options: RoomOptions,
         name: String,
         account: Option<SeatAccount>,
@@ -196,6 +217,7 @@ impl Registry {
         {
             return Err("BadMessage".into());
         }
+        self.limit_new_rooms(ip)?;
         let id = {
             let rooms = self.rooms.lock().expect("registry lock");
             if rooms.len() >= self.config.max_rooms {

@@ -5,7 +5,10 @@
 //!             [--bot-delay 1.0] [--autopilot-secs 30] [--no-accounts]
 //!             [--session-days 30] [--client-ip-header X-Forwarded-For]
 //!             [--placement-games 5] [--turn-timer SECS]
+//!             [--max-rooms 1000] [--rooms-per-ip 10]
+//! isle-server admin [--data-dir data] COMMAND
 //! ```
+//! The second form manages accounts and results (see `isle_server::admin`).
 //! `PORT` and `ISLE_DATA_DIR` environment variables are honoured too.
 
 use std::net::SocketAddr;
@@ -23,7 +26,9 @@ fn usage(err: &str) -> ! {
         "usage: isle-server [--addr HOST:PORT] [--static-dir DIR] [--data-dir DIR]\n\
          \x20                  [--bot-delay SCALE] [--autopilot-secs N] [--no-accounts]\n\
          \x20                  [--session-days N] [--client-ip-header NAME]\n\
-         \x20                  [--placement-games N] [--turn-timer SECS]"
+         \x20                  [--placement-games N] [--turn-timer SECS]\n\
+         \x20                  [--max-rooms N] [--rooms-per-ip N]\n\
+         \x20      isle-server admin --help"
     );
     std::process::exit(if err.is_empty() { 0 } else { 2 });
 }
@@ -83,6 +88,16 @@ fn parse_args() -> (SocketAddr, ServerConfig) {
                     .filter(|&s| s <= 300)
                     .unwrap_or_else(|| usage("--turn-timer must be 0..=300"))
             }
+            "--max-rooms" => {
+                config.max_rooms = val()
+                    .parse()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .unwrap_or_else(|| usage("--max-rooms must be at least 1"))
+            }
+            "--rooms-per-ip" => {
+                config.room_rate.burst = val().parse().unwrap_or_else(|_| usage("bad --rooms-per-ip"))
+            }
             "-h" | "--help" => usage(""),
             other => usage(&format!("unknown flag {other}")),
         }
@@ -109,8 +124,27 @@ async fn shutdown_signal() {
     }
 }
 
+/// `isle-server admin …`: runs the command and exits.
+fn admin(args: &[String]) -> ! {
+    let dir = std::env::var_os("ISLE_DATA_DIR").map(PathBuf::from);
+    match isle_server::admin::run(args, dir) {
+        Ok(text) => {
+            println!("{text}");
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "admin") {
+        admin(&args[1..]);
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),

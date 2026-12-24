@@ -2,10 +2,12 @@
 //! afterwards client messages are forwarded to the room actor and a writer
 //! task drains the connection's outbox into the socket.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::http::{Extensions, HeaderMap};
 use axum::response::Response;
 use futures_util::stream::SplitStream;
 use futures_util::{SinkExt, StreamExt};
@@ -26,10 +28,16 @@ const PING_EVERY: Duration = Duration::from_secs(20);
 /// Connections silent for this long (no pong, no message) are closed.
 const SILENCE_LIMIT: Duration = Duration::from_secs(50);
 
-pub async fn upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+pub async fn upgrade(
+    ws: WebSocketUpgrade,
+    headers: HeaderMap,
+    extensions: Extensions,
+    State(state): State<AppState>,
+) -> Response {
+    let ip = state.clients.ip_of(&headers, &extensions);
     ws.max_message_size(MAX_MESSAGE)
         .max_frame_size(MAX_MESSAGE)
-        .on_upgrade(move |socket| serve(socket, state))
+        .on_upgrade(move |socket| serve(socket, state, ip))
 }
 
 fn error_frame(code: &str) -> Out {
@@ -71,7 +79,7 @@ async fn seat_account(
     }
 }
 
-async fn serve(socket: WebSocket, state: AppState) {
+async fn serve(socket: WebSocket, state: AppState, ip: IpAddr) {
     let (mut sink, mut stream) = socket.split();
     let (out, mut outbox) = mpsc::channel::<Out>(OUTBOX);
 
@@ -110,7 +118,7 @@ async fn serve(socket: WebSocket, state: AppState) {
                 };
                 state
                     .registry
-                    .create(options, name, account, out.clone())
+                    .create(ip, options, name, account, out.clone())
                     .await
             }
             Err(code) => Err(code),

@@ -1,12 +1,16 @@
 //! Ranked games in the account database: ratings, match history and the
 //! leaderboard. Ratings are computed by [`crate::rating`].
 
+use std::collections::HashMap;
+
 use isle_proto::ranking::{
     Leaderboard, LeaderboardEntry, MatchSummary, PlayerProfile, RatingChange, SeatRating,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
-use crate::account_store::{AccountStore, AccountStoreError, check_canonical, now_secs};
+use crate::account_store::{
+    AccountStore, AccountStoreError, check_canonical, is_banned, now_secs,
+};
 use crate::accounts;
 use crate::rating::{self, Skill};
 
@@ -80,7 +84,8 @@ fn check_entries(seats: u8, entries: &[MatchEntry]) -> Result<(), AccountStoreEr
 impl AccountStore {
     /// Rates a finished ranked game and records it under `id` (its replay
     /// id). Recording an id again changes nothing and returns the changes
-    /// stored the first time, so callers may simply retry.
+    /// stored the first time, so callers may simply retry. Banned players do
+    /// not count, and a game an administrator removed stays removed.
     pub fn record_match(
         &self,
         id: &str,
@@ -95,7 +100,19 @@ impl AccountStore {
             params![id],
             |r| r.get(0),
         )?;
-        if !known {
+        let removed: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM removed_matches WHERE id = ?1)",
+            params![id],
+            |r| r.get(0),
+        )?;
+        let mut rated = Vec::with_capacity(entries.len());
+        for e in entries {
+            if !is_banned(&tx, e.account_id)? {
+                rated.push(*e);
+            }
+        }
+        let entries = &rated[..];
+        if !known && !removed && entries.len() >= 2 {
             let now = now_secs();
             let before = entries
                 .iter()
@@ -170,7 +187,8 @@ impl AccountStore {
         Ok(seat_rating(s, placement_games))
     }
 
-    /// Placed players (`games >= placement_games`), best first.
+    /// Placed players (`games >= placement_games`) who are not banned, best
+    /// first.
     pub fn leaderboard(
         &self,
         placement_games: u32,
@@ -179,7 +197,8 @@ impl AccountStore {
     ) -> Result<Leaderboard, AccountStoreError> {
         let conn = self.lock();
         let total: u32 = conn.query_row(
-            "SELECT count(*) FROM ratings WHERE games >= ?1",
+            "SELECT count(*) FROM ratings r WHERE r.games >= ?1
+               AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.account_id = r.account_id)",
             params![placement_games],
             |r| r.get(0),
         )?;
@@ -187,6 +206,7 @@ impl AccountStore {
             "SELECT a.username, r.mu, r.sigma, r.games, r.wins
              FROM ratings r JOIN accounts a ON a.id = r.account_id
              WHERE r.games >= ?1
+               AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.account_id = r.account_id)
              ORDER BY r.mu - 3 * r.sigma DESC, r.games DESC, a.username
              LIMIT ?2 OFFSET ?3",
         )?;
@@ -241,13 +261,15 @@ impl AccountStore {
         };
         check_canonical(&username)?;
         let s = standing(&conn, id)?;
-        let placed = s.games >= placement_games;
+        let placed = s.games >= placement_games && !is_banned(&conn, id)?;
         let rank = if placed {
             // Same order as the leaderboard.
             let ordinal = s.skill.mu - 3.0 * s.skill.sigma;
             let ahead: u32 = conn.query_row(
                 "SELECT count(*) FROM ratings r JOIN accounts a ON a.id = r.account_id
-                 WHERE r.games >= ?1 AND (r.mu - 3 * r.sigma > ?2
+                 WHERE r.games >= ?1
+                   AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.account_id = r.account_id)
+                   AND (r.mu - 3 * r.sigma > ?2
                     OR (r.mu - 3 * r.sigma = ?2
                         AND (r.games > ?3 OR (r.games = ?3 AND a.username < ?4))))",
                 params![placement_games, ordinal, s.games, username],
@@ -288,6 +310,68 @@ impl AccountStore {
             recent,
         }))
     }
+}
+
+/// Recomputes every rating from the match history, in the order the games
+/// were recorded. [`rating::rate`] is deterministic, so players who never
+/// met anyone affected by a change keep exactly the rating they had.
+pub(crate) fn recompute(tx: &Connection) -> Result<(), AccountStoreError> {
+    struct Row {
+        match_id: String,
+        finished_at: i64,
+        account_id: i64,
+        place: u32,
+    }
+    let rows: Vec<Row> = tx
+        .prepare(
+            "SELECT m.id, m.finished_at, mp.account_id, mp.place
+             FROM matches m JOIN match_players mp ON mp.match_id = m.id
+             ORDER BY m.finished_at, m.rowid, mp.seat",
+        )?
+        .query_map([], |r| {
+            Ok(Row {
+                match_id: r.get(0)?,
+                finished_at: r.get(1)?,
+                account_id: r.get(2)?,
+                place: r.get(3)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    tx.execute("DELETE FROM ratings", [])?;
+    let mut standings: HashMap<i64, (Standing, i64)> = HashMap::new();
+    let mut update = tx.prepare(
+        "UPDATE match_players SET before = ?3, after = ?4 WHERE match_id = ?1 AND account_id = ?2",
+    )?;
+    for game in rows.chunk_by(|a, b| a.match_id == b.match_id) {
+        let before: Vec<Standing> = game
+            .iter()
+            .map(|r| standings.get(&r.account_id).map_or_else(Default::default, |s| s.0))
+            .collect();
+        let skills: Vec<Skill> = before.iter().map(|s| s.skill).collect();
+        let places: Vec<u32> = game.iter().map(|r| r.place).collect();
+        for ((r, old), new) in game.iter().zip(&before).zip(rating::rate(&skills, &places)) {
+            update.execute(params![
+                r.match_id,
+                r.account_id,
+                old.skill.display(),
+                new.display()
+            ])?;
+            let now = Standing {
+                skill: new,
+                games: old.games + 1,
+                wins: old.wins + u32::from(r.place == 1),
+            };
+            standings.insert(r.account_id, (now, r.finished_at));
+        }
+    }
+    let mut insert = tx.prepare(
+        "INSERT INTO ratings (account_id, mu, sigma, games, wins, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for (id, (s, at)) in standings {
+        insert.execute(params![id, s.skill.mu, s.skill.sigma, s.games, s.wins, at])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

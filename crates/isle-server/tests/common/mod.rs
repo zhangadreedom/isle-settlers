@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use isle_core::{Action, Event};
 use isle_proto::PlayerView;
 use isle_proto::net::{BotLevel, ChatLine, ClientMsg, LegalActions, QuickEmote, RoomInfo, ServerMsg};
-use isle_server::{AppState, ServerConfig, app};
+use isle_server::{AppState, Rate, ServerConfig, app};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
@@ -22,7 +22,18 @@ pub fn fast_config() -> ServerConfig {
     ServerConfig {
         bot_delay_scale: 0.0,
         autopilot_after: Duration::from_secs(3600),
+        // Tests play faster than people and share one address.
+        room_rate: rate(0, 1),
+        action_rate: rate(0, 1),
         ..ServerConfig::default()
+    }
+}
+
+/// `burst` attempts, then one every `secs` seconds (0 = no limit).
+pub fn rate(burst: u32, secs: u64) -> Rate {
+    Rate {
+        burst,
+        refill: Duration::from_secs(secs),
     }
 }
 

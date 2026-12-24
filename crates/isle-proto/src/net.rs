@@ -379,7 +379,9 @@ pub enum ServerMsg {
     /// `code` is a `RuleError` name or one of: `BadMessage`, `RoomNotFound`,
     /// `TooManyRooms`, `NotHost`, `AlreadyStarted`, `NotStarted`, `NotFinished`,
     /// `Spectator`, `Kicked`, `Stale`, `RateLimited`, `InvalidSeat`,
-    /// `SessionExpired` (the account session sent with `Create` / `Join` is
+    /// `TooFast` (too many actions at once), `AlreadyAnswered` (a second
+    /// answer to the same trade offer), `TooManyNewRooms` (this address
+    /// created too many rooms lately), `SessionExpired` (the account session sent with `Create` / `Join` is
     /// unknown, expired or revoked), `AccountsDisabled`, `ServerError`
     /// (temporary, retry).
     Error {

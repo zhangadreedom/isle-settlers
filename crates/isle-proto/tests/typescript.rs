@@ -8,7 +8,9 @@ use isle_core::{
     BoardLayout, CustomMap, GameConfig, HarborKind, Phase, Resource, ResourceSet, Scenario,
     Terrain, TradeOffer,
 };
-use isle_proto::account::{AccountInfo, ApiError, Credentials, SessionGrant, SessionInfo};
+use isle_proto::account::{
+    AccountInfo, ApiError, Credentials, PasswordChange, SessionGrant, SessionInfo,
+};
 use isle_proto::net::{
     BotLevel, BotPersona, ChatLine, ClientMsg, HouseRules, LegalActions, MatchmakeRequest,
     MatchmakeResponse, PublicRoomSummary, QuickEmote, RoomInfo, SeatView, ServerMsg, Snapshot,
@@ -79,6 +81,7 @@ fn render() -> String {
         TurningPoint::decl(&cfg),
         ReplayAnalysis::decl(&cfg),
         Credentials::decl(&cfg),
+        PasswordChange::decl(&cfg),
         AccountInfo::decl(&cfg),
         SessionGrant::decl(&cfg),
         SessionInfo::decl(&cfg),

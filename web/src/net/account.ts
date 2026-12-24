@@ -3,7 +3,7 @@
 // the first WebSocket message of a room, which binds the seat to the account.
 
 import { createSignal } from 'solid-js';
-import type { AccountInfo, ApiError, SessionGrant, SessionInfo } from '../generated/proto';
+import type { AccountInfo, ApiError, PasswordChange, SessionGrant, SessionInfo } from '../generated/proto';
 
 /** Registration rules, as enforced by the server (isle-server `accounts`). */
 export const USERNAME_RULE = /^[A-Za-z0-9_-]{1,32}$/;
@@ -111,6 +111,11 @@ export async function initAccounts() {
 /** Error code for local checks before registering, or null. */
 export function checkRegistration(username: string, password: string): string | null {
   if (!USERNAME_RULE.test(username.trim())) return 'InvalidUsername';
+  return checkNewPassword(password);
+}
+
+/** Error code if the server would refuse `password` as a new one, or null. */
+export function checkNewPassword(password: string): string | null {
   const bytes = new TextEncoder().encode(password).length;
   if (bytes < MIN_PASSWORD_BYTES) return 'PasswordTooShort';
   if (bytes > MAX_PASSWORD_BYTES) return 'PasswordTooLong';
@@ -129,6 +134,20 @@ export const register = (username: string, password: string) => signIn('/api/acc
 
 /** Signs in. Returns an error code or null. */
 export const login = (username: string, password: string) => signIn('/api/sessions', username, password);
+
+/**
+ * Changes the password. The server signs every device out and gives this one
+ * a new session. Returns an error code or null.
+ */
+export async function changePassword(currentPassword: string, newPassword: string): Promise<string | null> {
+  const token = saved?.token;
+  if (!token) return 'NotLoggedIn';
+  const body: PasswordChange = { currentPassword, newPassword };
+  const r = await request<SessionGrant>('POST', '/api/password', body, token);
+  if (r.ok) set({ token: r.data.token, account: r.data.account, expiresAt: r.data.expiresAt });
+  else if (r.error === 'NotLoggedIn') set(null);
+  return r.ok ? null : r.error;
+}
 
 /** Signs out here; seats already taken stay yours through their seat token. */
 export async function logout() {

@@ -13,8 +13,10 @@
 
 pub mod account_store;
 pub mod accounts;
+pub mod admin;
 mod auth;
 pub mod daily;
+mod limit;
 pub mod ranking;
 pub mod rating;
 mod registry;
@@ -36,6 +38,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 
 pub use auth::Accounts;
 pub use daily::DailyArchive;
+pub use limit::Rate;
 pub use registry::Registry;
 pub use store::ReplayArchive;
 
@@ -50,7 +53,12 @@ pub struct ServerConfig {
     pub idle_ttl_lobby: Duration,
     pub idle_ttl_game: Duration,
     pub idle_ttl_finished: Duration,
+    /// Rooms open at once, for everybody together.
     pub max_rooms: usize,
+    /// New rooms per client address.
+    pub room_rate: Rate,
+    /// What one seat may send: game actions and room settings, not chat.
+    pub action_rate: Rate,
     /// Bot used for the hard level (`isle_ai::bot_by_name` syntax), e.g. a
     /// smaller search budget on slow machines or in tests.
     pub hard_bot: String,
@@ -84,7 +92,15 @@ impl Default for ServerConfig {
             idle_ttl_lobby: Duration::from_secs(15 * 60),
             idle_ttl_game: Duration::from_secs(60 * 60),
             idle_ttl_finished: Duration::from_secs(10 * 60),
-            max_rooms: 10_000,
+            max_rooms: 1000,
+            room_rate: Rate {
+                burst: 10,
+                refill: Duration::from_secs(30),
+            },
+            action_rate: Rate {
+                burst: 60,
+                refill: Duration::from_millis(250),
+            },
             hard_bot: "mcts".into(),
             data_dir: None,
             static_dir: None,
@@ -104,6 +120,7 @@ pub struct AppState {
     pub registry: Arc<Registry>,
     /// `None` when accounts are off.
     pub accounts: Option<Arc<Accounts>>,
+    clients: Arc<limit::ClientAddresses>,
     started: Instant,
 }
 
@@ -111,8 +128,10 @@ impl AppState {
     /// Opens the account store and restores persisted rooms. Fails if the
     /// account store cannot be opened (damaged, or not ours).
     pub fn new(config: ServerConfig) -> Result<AppState, String> {
+        let clients = limit::ClientAddresses::new(config.client_ip_header.as_deref())?;
         let accounts = Accounts::open(&config)?.map(Arc::new);
         Ok(AppState {
+            clients: Arc::new(clients),
             registry: Registry::new(config, accounts.clone()),
             accounts,
             started: Instant::now(),
@@ -187,21 +206,24 @@ async fn rooms(
 
 async fn matchmake(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    extensions: axum::http::Extensions,
     axum::Json(req): axum::Json<isle_proto::net::MatchmakeRequest>,
 ) -> axum::response::Response {
     use axum::http::StatusCode;
     use axum::response::IntoResponse;
-    match state.registry.matchmake(req) {
+    let ip = state.clients.ip_of(&headers, &extensions);
+    match state.registry.matchmake(req, ip) {
         Ok(resp) => (
             [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
             axum::Json(resp),
         )
             .into_response(),
         Err(code) => {
-            let status = if code == "TooManyRooms" {
-                StatusCode::SERVICE_UNAVAILABLE
-            } else {
-                StatusCode::BAD_REQUEST
+            let status = match code.as_str() {
+                "TooManyRooms" => StatusCode::SERVICE_UNAVAILABLE,
+                "TooManyNewRooms" => StatusCode::TOO_MANY_REQUESTS,
+                _ => StatusCode::BAD_REQUEST,
             };
             (
                 status,

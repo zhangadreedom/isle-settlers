@@ -7,8 +7,10 @@
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
@@ -55,9 +57,74 @@ pub struct StoredDailyEntry {
     pub submitted_at: u64,
 }
 
+type ByDate = HashMap<String, Vec<StoredDailyEntry>>;
+
+/// The boards of every day, in memory and in `<data dir>/daily.json`. The
+/// file may also be edited by `isle-server admin` while the server runs, so
+/// it is read again whenever somebody else has replaced it.
 pub struct DailyArchive {
     file: Option<PathBuf>,
-    by_date: Mutex<HashMap<String, Vec<StoredDailyEntry>>>,
+    boards: Mutex<Boards>,
+}
+
+#[derive(Default)]
+struct Boards {
+    by_date: ByDate,
+    /// The file as last read or written here.
+    seen: Option<Stamp>,
+}
+
+type Stamp = (SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+impl Boards {
+    /// Reads the file if it is not the one seen last.
+    fn refresh(&mut self, path: &Path) {
+        let now = stamp(path);
+        if now.is_none() || now == self.seen {
+            return;
+        }
+        self.seen = now;
+        match std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| serde_json::from_slice::<ByDate>(&bytes).map_err(|e| e.to_string()))
+        {
+            Ok(loaded) => {
+                self.by_date = loaded;
+                for list in self.by_date.values_mut() {
+                    list.sort_by(cmp_entries);
+                }
+            }
+            Err(e) => tracing::warn!("could not load {}: {e}", path.display()),
+        }
+    }
+
+    fn write(&mut self, path: &Path) -> io::Result<()> {
+        let bytes = serde_json::to_vec(&self.by_date).map_err(io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, path)?;
+        self.seen = stamp(path);
+        Ok(())
+    }
+}
+
+/// Keeps other processes from changing `file` until the result is dropped.
+fn lock_against_others(file: &Path) -> io::Result<File> {
+    let path = file.with_extension("lock");
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        // Made by another user: reading is enough to lock it.
+        .or_else(|_| File::open(&path))?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 fn parse_date_key(s: &str) -> Option<(i32, u8, u8)> {
@@ -99,6 +166,20 @@ fn days_from_civil(year: i32, month: u8, day: u8) -> i64 {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as u64 - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe as i64 - 719_468
+}
+
+/// The calendar date of a day counted from `1970-01-01` (the inverse of
+/// [`days_from_civil`]).
+pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
 }
 
 /// Deterministic 31-bit seed matching `hashDailyKey(dateKey)` in `web/src/game/daily.ts`.
@@ -179,85 +260,82 @@ fn to_leaderboard(date_key: &str, entries: &[StoredDailyEntry]) -> DailyLeaderbo
 impl DailyArchive {
     pub fn new(data_dir: Option<&Path>) -> DailyArchive {
         let file = data_dir.map(|d| d.join("daily.json"));
-        let mut initial: HashMap<String, Vec<StoredDailyEntry>> = HashMap::new();
-        if let Some(path) = &file
-            && path.exists()
-        {
-            match std::fs::read(path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
-            {
-                Ok(loaded) => {
-                    initial = loaded;
-                    for list in initial.values_mut() {
-                        list.sort_by(cmp_entries);
-                    }
-                }
-                Err(e) => tracing::warn!("could not load {}: {e}", path.display()),
-            }
+        let mut boards = Boards::default();
+        if let Some(path) = &file {
+            boards.refresh(path);
         }
         DailyArchive {
             file,
-            by_date: Mutex::new(initial),
+            boards: Mutex::new(boards),
         }
     }
 
     pub fn leaderboard(&self, date_key: &str) -> DailyLeaderboard {
-        let map = self.by_date.lock().unwrap_or_else(PoisonError::into_inner);
-        match map.get(date_key) {
-            Some(list) => to_leaderboard(date_key, list),
-            None => DailyLeaderboard {
-                date_key: date_key.to_owned(),
-                entries: Vec::new(),
-            },
+        let mut boards = self.boards.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(path) = &self.file {
+            boards.refresh(path);
         }
+        let list = boards.by_date.get(date_key).map_or(&[][..], Vec::as_slice);
+        to_leaderboard(date_key, list)
     }
 
-    pub async fn submit(&self, date_key: String, entry: StoredDailyEntry) -> DailyLeaderboard {
-        let canon = entry.player_name.to_lowercase();
-        let (board, snapshot) = {
-            let mut map = self.by_date.lock().unwrap_or_else(PoisonError::into_inner);
-            let list = map.entry(date_key.clone()).or_default();
-            let mut changed = false;
-            if let Some(existing) = list
-                .iter_mut()
-                .find(|e| e.registered == entry.registered && e.player_name.to_lowercase() == canon)
-            {
-                if is_better_run(&entry, existing) {
-                    *existing = entry;
-                    changed = true;
-                }
-            } else {
-                list.push(entry);
-                changed = true;
-            }
-            if changed {
-                list.sort_by(cmp_entries);
-                list.truncate(MAX_STORED_PER_DATE);
-            }
-            let board = to_leaderboard(&date_key, list);
-            let snapshot = if changed && self.file.is_some() {
-                serde_json::to_vec(&*map).ok()
-            } else {
-                None
-            };
-            (board, snapshot)
+    /// Runs `change`, which returns whether it changed anything, and saves
+    /// the boards if so. Blocks on the disk.
+    pub(crate) fn edit<T>(&self, change: impl FnOnce(&mut ByDate) -> (bool, T)) -> io::Result<T> {
+        let mut boards = self.boards.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(path) = &self.file else {
+            return Ok(change(&mut boards.by_date).1);
         };
-        if let (Some(file), Some(bytes)) = (self.file.clone(), snapshot) {
-            let write = move || {
-                if let Some(parent) = file.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let tmp = file.with_extension("json.tmp");
-                if let Err(e) = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, &file))
-                {
-                    tracing::error!("could not save {}: {e}", file.display());
-                }
-            };
-            let _ = tokio::task::spawn_blocking(write).await;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
         }
-        board
+        let _lock = lock_against_others(path)?;
+        boards.refresh(path);
+        let (changed, result) = change(&mut boards.by_date);
+        if changed {
+            boards.write(path)?;
+        }
+        Ok(result)
     }
+
+    /// Adds a run (a player keeps only their best one per day) and returns
+    /// the day's board.
+    pub async fn submit(
+        self: &Arc<Self>,
+        date_key: String,
+        entry: StoredDailyEntry,
+    ) -> DailyLeaderboard {
+        let me = self.clone();
+        let work = move || {
+            let saved = me.edit(|by_date| {
+                let list = by_date.entry(date_key.clone()).or_default();
+                (add_entry(list, entry), ())
+            });
+            if let Err(e) = saved {
+                tracing::error!("could not save the daily boards: {e}");
+            }
+            me.leaderboard(&date_key)
+        };
+        tokio::task::spawn_blocking(work)
+            .await
+            .expect("saving a run does not panic")
+    }
+}
+
+/// Whether the board changed.
+fn add_entry(list: &mut Vec<StoredDailyEntry>, entry: StoredDailyEntry) -> bool {
+    let canon = entry.player_name.to_lowercase();
+    match list
+        .iter_mut()
+        .find(|e| e.registered == entry.registered && e.player_name.to_lowercase() == canon)
+    {
+        Some(existing) if is_better_run(&entry, existing) => *existing = entry,
+        Some(_) => return false,
+        None => list.push(entry),
+    }
+    list.sort_by(cmp_entries);
+    list.truncate(MAX_STORED_PER_DATE);
+    true
 }
 
 pub fn routes() -> Router<AppState> {
@@ -387,6 +465,21 @@ async fn post_daily(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_convert_both_ways() {
+        for (days, date) in [
+            (0, (1970, 1, 1)),
+            (11_016, (2000, 2, 29)),
+            (11_017, (2000, 3, 1)),
+            (20_785, (2026, 11, 28)),
+            (-1, (1969, 12, 31)),
+        ] {
+            assert_eq!(civil_from_days(days), date);
+            let (y, m, d) = date;
+            assert_eq!(days_from_civil(y as i32, m as u8, d as u8), days);
+        }
+    }
 
     #[test]
     fn daily_seed_and_rotation_match_web_client() {

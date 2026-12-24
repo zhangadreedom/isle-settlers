@@ -1913,6 +1913,10 @@ details.account[open] summary {
   background: var(--surface-subtle);
 }
 
+.account-bar .account-form {
+  width: 100%;
+}
+
 .account-bar .grow {
   flex: 1;
   min-width: 0;
@@ -1929,6 +1933,11 @@ button.small {
 
 .form-error {
   color: var(--danger);
+  font-size: 13px;
+  width: 100%;
+}
+
+.form-done {
   font-size: 13px;
   width: 100%;
 }
