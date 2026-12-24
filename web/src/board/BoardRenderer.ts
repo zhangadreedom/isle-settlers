@@ -536,12 +536,17 @@ export class BoardRenderer {
   }
 
   private async fallBackToWebGL(reason: string) {
-    if (this.recovering) return;
+    if (this.recovering || this.disposed) return;
     this.recovering = true;
     console.warn(`WebGPU device lost (${reason}); switching to WebGL2.`);
     const old = this.renderer;
     const next = createRenderer(true);
     await next.init();
+    if (this.disposed) {
+      // The board went away while WebGL2 was starting; `dispose` already freed `old`.
+      next.dispose();
+      return;
+    }
     old.domElement.remove();
     try {
       old.dispose();
