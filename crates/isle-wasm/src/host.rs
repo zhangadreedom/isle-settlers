@@ -241,8 +241,8 @@ mod tests {
     use isle_core::Resource;
 
     /// Drives the human seat with a bot through the host API only.
-    fn play_through_host(seed: u64, human: u8) -> MatchHost {
-        let mut host = MatchHost::new(4, seed, Some(human), "greedy", Scenario::Classic).unwrap();
+    fn play_through_host(seed: u64, human: u8, bot: &str) -> MatchHost {
+        let mut host = MatchHost::new(4, seed, Some(human), bot, Scenario::Classic).unwrap();
         let mut stand_in = GreedyBot::new(seed);
         let mut proposed_this_turn = false;
         for _ in 0..20_000 {
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn full_games_through_the_host_api() {
         for seed in 0..12 {
-            let host = play_through_host(seed, (seed % 4) as u8);
+            let host = play_through_host(seed, (seed % 4) as u8, "greedy");
             assert_eq!(
                 host.state.phase,
                 Phase::GameOver,
@@ -295,6 +295,16 @@ mod tests {
             let replay = host.replay("Me");
             assert_eq!(replay.players[(seed % 4) as usize].name, "Me");
             assert_eq!(replay.play(|_, _, _, _| {}).unwrap(), host.state);
+        }
+    }
+
+    /// The hard AI offers trades here too, and a panic in the browser ends
+    /// the whole game.
+    #[test]
+    fn hard_ai_games_with_trades_finish() {
+        for seed in 0..4 {
+            let host = play_through_host(seed, (seed % 4) as u8, "mcts:40");
+            assert_eq!(host.state.phase, Phase::GameOver, "seed {seed}");
         }
     }
 
